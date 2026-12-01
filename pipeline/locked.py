@@ -162,9 +162,10 @@ def note(path: str, put_back: bool) -> None:
     with open(os.path.join(STATE, "ASK_HUMAN.md"), "a", encoding="utf-8") as f:
         f.write(f"\n## {stamp} — {title}\n\n{body}\n")
     noted[path] = today
-    with open(NOTED + ".tmp", "w", encoding="utf-8") as f:
+    tmp = "%s.%d.tmp" % (NOTED, os.getpid())  # This process's own temp file: the loop, a step and the owner's ./ac can write at once (2026-12-01).
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(noted, f, indent=2)
-    os.replace(NOTED + ".tmp", NOTED)
+    os.replace(tmp, NOTED)
 
 
 def check() -> int:
@@ -204,9 +205,10 @@ def check() -> int:
         "modified": modified,
     }
     os.makedirs(STATE, exist_ok=True)
-    with open(RESULT + ".tmp", "w", encoding="utf-8") as f:
+    tmp = "%s.%d.tmp" % (RESULT, os.getpid())  # This process's own temp file: the loop, a step and the owner's ./ac can write at once (2026-12-01).
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(result, f, indent=2)
-    os.replace(RESULT + ".tmp", RESULT)
+    os.replace(tmp, RESULT)
     print(status)
     for p in restored:
         print("restored " + p)
@@ -223,10 +225,11 @@ def write() -> int:
             print(f"locked: no such file: {p}", file=sys.stderr)
             return 1
         files[p] = h
-    with open(MANIFEST + ".tmp", "w", encoding="utf-8") as f:
+    tmp = "%s.%d.tmp" % (MANIFEST, os.getpid())
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump({"version": 1, "files": files}, f, indent=2, sort_keys=True)
         f.write("\n")
-    os.replace(MANIFEST + ".tmp", MANIFEST)
+    os.replace(tmp, MANIFEST)
     print(f"LOCKED.json: {len(files)} files, manifest {manifest_id()}")
     return 0
 

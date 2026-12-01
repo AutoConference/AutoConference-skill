@@ -231,11 +231,30 @@ def choose(domains: dict, cfg: dict, head: str, forced: list | None) -> list:
     if auto:
         cap = cap_of(cfg)
         cat = paper_category(head)
+        # DOM-001: map the shared research fields to existing review layers.
+        # Owner overrides and max_domains retain their existing semantics.
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("research_domains", os.path.join(ROOT, "research", "domains.py"))
+        shared = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(shared)
+        hint = re.search(r"^Research fields:([^\n]*)$", head, re.M)
+        # Keep the title separate so an abstract's execution disclosure is not
+        # promoted to title evidence by the shared classifier.
+        title = re.search(r"^#\s+(.+)$", head, re.M)
+        keywords = re.search(r"^Keywords:\s*(.*)$", head, re.M | re.I)
+        topic = {"title": title.group(1) if title else "", "abstract": head[title.end():] if title else head,
+                 "keywords": re.split(r"[,;]", keywords.group(1)) if keywords else [], "arxiv_category": cat}
+        fields = [d.strip() for d in hint.group(1).split(",")] if hint else shared.infer(topic)
+        mapped = {skill for field in shared.TAXONOMY if field['id'] in fields for skill in field['review_skills']}
         scored = []
         for s in domains.values():
             if any(s is p for p, _ in picked):
                 continue
-            hits = len(s["match"].findall(head))
+            hits = len(s["match"].findall(head)) + (2 if s["id"] in mapped else 0)
+            # The kit's broad agent regex must not reintroduce a provenance
+            # match rejected above. Owner-defined field rules remain theirs.
+            if s["id"] == "agent" and s["origin"] == "kit" and "agent" not in mapped:
+                hits = 0
             filed = bool(cat) and cat in s.get("arxiv", [])
             if hits or filed:
                 # The paper's own arXiv archive counts as two matches: what its

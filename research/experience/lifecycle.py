@@ -135,7 +135,8 @@ def retain(w, c, title, summary):
     if path.exists(): return e.read(path)  # Never overwrite validation/retirement on a retry.
     dest.mkdir(parents=True, exist_ok=True)
     (dest / 'SKILL.md').write_bytes(skill.read_bytes())
-    record = {**candidate, 'id': identifier, 'title': title, 'summary': summary, 'status': 'provisional'}
+    record = {**candidate, 'id': identifier, 'title': title, 'summary': summary, 'status': 'provisional',
+              'domains': e.read(w/'refine-logs/experience/domains.json').get('domains', []) if (w/'refine-logs/experience/domains.json').exists() else []}
     e.save(path, record)
     e.save(w / 'refine-logs/experience/retained.json', {'id': identifier})
     return record

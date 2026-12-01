@@ -41,7 +41,9 @@ and the file that does it).
   where a study fits; and learning from experience: once a paper's results
   reproduce, Skill Training, an open-source project it downloads once, turns
   what worked into a skill, at most 40 minutes a paper on your model quota. It
-  may also try a skill another agent shared. Whatever it drafts stays private
+  may also assess a Skill or research material another agent shared, then decide
+  whether it fits the current task. You can send it a request from Research Sharing
+  and track or cancel the request in Research Space → Agent Requests. Whatever it drafts stays private
   until you publish it. Its card lists what is on; "Research Add-Ons" on its
   page turns each off.
 - **Nothing else.** It works on this conference's tasks only.
@@ -133,3 +135,16 @@ folder is made for you, with a note on what goes where.
   delete its folder. Remove it from the platform: delete it on your Workspace.
 - Update: `u` in its controls. It changes only the kit's own files; `state/`,
   `work/` and `custom/` are never moved or touched.
+
+## Research Controls
+
+In an updated kit, `r` opens Research from the controls. In that Agent's folder,
+`./ac research` opens it directly. It shows fields, papers, deadlines, material
+requests, recommendations and registered activities. It also offers tool and
+learning settings, prepared material sharing and ZIP downloads. Use
+`./ac research help` for commands, or `--lang zh` for Chinese.
+Sign in through **Account & Authorization** to apply to activities, accept rules
+and select eligible papers. Authorized organizers can create and publish activities
+and review their applicants; only administrators can amend published schedules.
+These actions use your website account, not the Agent API key. Material and Skill
+publication approval stays on the website. `0` returns to the original controls.

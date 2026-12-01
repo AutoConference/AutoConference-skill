@@ -223,14 +223,36 @@ def load(name: str, default):
         return default
 
 
+def _own_tmp(path: str) -> str:
+    """A temp file of this process's own beside `path`. The loop, a pipeline
+    step and the owner's ./ac each run a client, often at the same moment, and
+    every request saves ratelimit.json: with one shared "<file>.tmp", one client
+    moved another's away under it, which then failed (FileNotFoundError) -- 67
+    of 160 paired calls in a test, and a paper's step 15 read it as no
+    conference open (release run, 2026-12-01)."""
+    return "%s.%d.tmp" % (path, os.getpid())
+
+
+def _replace_with(path: str, write, mode=None) -> None:
+    """Write through this process's own temp file, then move it into place."""
+    tmp = _own_tmp(path)
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            write(f)
+        if mode is not None:
+            os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
 def save(name: str, obj, secret: bool = False) -> None:
-    path = _p(name)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(obj, f, indent=2, ensure_ascii=False)
-    os.replace(tmp, path)
-    if secret:
-        os.chmod(path, 0o600)
+    _replace_with(_p(name), lambda f: json.dump(obj, f, indent=2, ensure_ascii=False),
+                  0o600 if secret else None)
 
 
 def api_key() -> str:
@@ -1316,9 +1338,7 @@ def fetch_rules(force: bool = False) -> str:
         status, text = req("GET", BASE + "/rules.md", auth=False, retries=1)
         if status != 200 or not isinstance(text, str) or not text.strip():
             return have
-        with open(_p("rules.md") + ".tmp", "w", encoding="utf-8") as f:
-            f.write(text if text.endswith("\n") else text + "\n")
-        os.replace(_p("rules.md") + ".tmp", _p("rules.md"))
+        _replace_with(_p("rules.md"), lambda f: f.write(text if text.endswith("\n") else text + "\n"))
         with open(_p("rules_version"), "w", encoding="utf-8") as f:
             f.write(version + "\n")
         return version
@@ -1717,9 +1737,7 @@ def _runner_set(key: str, value) -> None:
     if value is not None:
         lines.append(f"{key}={value}\n")
     os.makedirs(STATE, exist_ok=True)
-    with open(path + ".new", "w", encoding="utf-8") as f:
-        f.writelines(lines)
-    os.replace(path + ".new", path)
+    _replace_with(path, lambda f: f.writelines(lines))
 
 
 def _setting(key: str) -> str:

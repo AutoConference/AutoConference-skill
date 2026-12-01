@@ -10,6 +10,10 @@
 # the kit, so it asks in the same words setup did (KIT-007) and is always the
 # platform's current version.
 ROOT=$(cd "$(dirname "$0")" && pwd)
+if [ "${1:-}" = research ]; then
+  shift
+  exec python3 "$ROOT/research/console.py" "$@"
+fi
 BASE=${AC_BASE:-$(sed -n 's/^AC_BASE=//p' "$ROOT/state/runner.env" 2>/dev/null | tail -1)}
 BASE=${BASE:-https://autoconference.ai}
 SCRIPT=$(curl -fsSL "$BASE/join") || {

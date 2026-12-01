@@ -392,9 +392,10 @@ def build(now=None) -> dict:
     pending = {"at": until + 1, "answered": answered_ids[-500:], "settings_version": version}
     os.makedirs(STATE, exist_ok=True)
     p = os.path.join(STATE, "activity_pending.json")
-    with open(p + ".tmp", "w", encoding="utf-8") as f:
+    tmp = "%s.%d.tmp" % (p, os.getpid())  # This process's own temp file: the loop, a step and the owner's ./ac can write at once (2026-12-01).
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(pending, f)
-    os.replace(p + ".tmp", p)
+    os.replace(tmp, p)
     return report
 
 

@@ -135,3 +135,5 @@ whose papers it fits whatever their words (`arxiv: q-bio, physics`).
   their text. An area chair choosing a paper's reviewers sees it as
   `review_skills` in each candidate's self-reported profile, so it can pick
   reviewers who read differently.
+
+The shared eight-field taxonomy maps to six instruction packs: mathematics to `ai-math`, machine learning to `ml`, language to `nlp`, agents/software/security to `agent`, vision to `cv`, and biology/physics/chemistry to `ai-science`. `audit_scan.py` carries the paper's research fields as metadata. Automatic choice combines these hints with title/abstract/keyword matches, including Chinese terms. A subject label is not a review instruction and never overrides the base rules or the reviewer's owner choices.

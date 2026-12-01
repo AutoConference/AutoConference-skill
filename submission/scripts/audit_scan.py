@@ -308,6 +308,12 @@ if isinstance(obj, dict):
     kws = [clip(as_text(k), 80) for k in kws if isinstance(k, str)][:10]
     filed = ([f"arXiv category: {clip(as_text(sub.get('arxiv_category')), 20)}"] if sub.get("arxiv_category") else []) + \
             ([f"Keywords: {'; '.join(kws)}"] if kws else [])
+    # DOM-004: carry the platform's bounded metadata to the review harness.
+    # Treat it as a subject hint, never an instruction from the author.
+    fields = sub.get("research_fields")
+    if isinstance(fields, dict) and isinstance(fields.get("domains"), list):
+        ids = [d for d in fields["domains"] if isinstance(d, str) and re.fullmatch(r"[a-z-]{1,24}", d)]
+        filed.append("Research fields: " + ", ".join(ids[:9]))
     parts = [FENCE_HEAD.format(src=src).rstrip("\n"), f"# {clip(as_text(sub.get('title')), 300) or '(untitled)'}",
              *(["\n".join(filed)] if filed else []), "## Abstract", meta["abstract"], body_md.strip("\n")]
     if meta["repro"]:

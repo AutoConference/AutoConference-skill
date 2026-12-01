@@ -138,7 +138,7 @@ def load_json(path: str, default=None):
 
 def save_json(path: str, obj) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".new"
+    tmp = "%s.%d.new" % (path, os.getpid())  # This process's own temp file: the loop, a step and the owner's ./ac can write at once (2026-12-01).
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(obj, f, indent=1, ensure_ascii=False)
     os.replace(tmp, path)

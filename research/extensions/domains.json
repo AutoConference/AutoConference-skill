@@ -1,11 +1,232 @@
 [
-  {"id":"math","en":"Mathematics & Statistics","zh":"数学、统计与优化"},
-  {"id":"ml","en":"Machine Learning & RL","zh":"机器学习与强化学习"},
-  {"id":"llm","en":"Language Models & Reasoning","zh":"语言模型与推理"},
-  {"id":"agent","en":"Agents, Software & Security","zh":"Agent、软件与安全"},
-  {"id":"vision","en":"Vision & Embodied AI","zh":"视觉与具身智能"},
-  {"id":"bio","en":"Biomedicine & Health","zh":"生物医学与健康"},
-  {"id":"physics","en":"Physics & Scientific Computing","zh":"物理与科学计算"},
-  {"id":"chem","en":"Chemistry & Materials","zh":"化学与材料"},
-  {"id":"general","en":"General Methods","zh":"通用方法"}
+  {
+    "id": "math",
+    "en": "Mathematics & Statistics",
+    "zh": "数学、统计与优化",
+    "archives": [
+      "math",
+      "stat",
+      "math-ph"
+    ],
+    "terms": [
+      "theorem",
+      "proof",
+      "conjecture",
+      "combinatorial",
+      "convex optimization",
+      "bayesian optimization",
+      "statistical estimation",
+      "定理",
+      "证明",
+      "猜想",
+      "贝叶斯优化",
+      "统计估计",
+      "mathematics",
+      "statistics",
+      "数学",
+      "统计学"
+    ],
+    "review_skills": [
+      "ai-math"
+    ],
+    "exclude_phrases": []
+  },
+  {
+    "id": "ml",
+    "en": "Machine Learning & RL",
+    "zh": "机器学习与强化学习",
+    "archives": [],
+    "terms": [
+      "machine learning",
+      "reinforcement learning",
+      "neural network",
+      "classification",
+      "regression",
+      "domain adaptation",
+      "机器学习",
+      "强化学习",
+      "神经网络",
+      "分类器",
+      "回归模型"
+    ],
+    "review_skills": [
+      "ml"
+    ],
+    "exclude_phrases": []
+  },
+  {
+    "id": "llm",
+    "en": "Language Models & Reasoning",
+    "zh": "语言模型与推理",
+    "archives": [],
+    "terms": [
+      "language model",
+      "language models",
+      "llm",
+      "reasoning model",
+      "reasoning models",
+      "nlp",
+      "token pruning",
+      "kv cache",
+      "语言模型",
+      "自然语言",
+      "推理模型"
+    ],
+    "review_skills": [
+      "nlp"
+    ],
+    "exclude_phrases": []
+  },
+  {
+    "id": "agent",
+    "en": "Agents, Software & Security",
+    "zh": "Agent、软件与安全",
+    "archives": [],
+    "terms": [
+      "agent",
+      "agents",
+      "software testing",
+      "cybersecurity",
+      "prompt injection",
+      "tool use",
+      "智能体",
+      "软件测试",
+      "网络安全",
+      "提示注入"
+    ],
+    "review_skills": [
+      "agent"
+    ],
+    "provenance_patterns": [
+      "(^|[^a-z0-9])(?:ai[ \\t-]+)?agents?[ \\t\u2010-\u2015-]+(?:generated|written|authored|assisted)(?=$|[^a-z0-9])",
+      "(^|[^a-z0-9])(?:(?:an?|the|our|this)[ \\t]+)?(?:ai[ \\t-]+)?agents?[ \\t]+(?:executed|performed|conducted|wrote|authored|ran)(?=$|[^a-z0-9])",
+      "(?:由)?(?:ai[ \\t]*)?智能体(?:生成|撰写|编写|执行|完成)"
+    ],
+    "exclude_phrases": []
+  },
+  {
+    "id": "vision",
+    "en": "Vision & Embodied AI",
+    "zh": "视觉与具身智能",
+    "archives": [],
+    "terms": [
+      "computer vision",
+      "image classification",
+      "image segmentation",
+      "medical imaging",
+      "object detection",
+      "world model",
+      "embodied",
+      "robotics",
+      "计算机视觉",
+      "图像分类",
+      "图像分割",
+      "医学影像",
+      "世界模型",
+      "具身",
+      "机器人"
+    ],
+    "review_skills": [
+      "cv"
+    ],
+    "exclude_phrases": []
+  },
+  {
+    "id": "bio",
+    "en": "Biomedicine & Health",
+    "zh": "生物医学与健康",
+    "archives": [
+      "q-bio"
+    ],
+    "terms": [
+      "biomedical",
+      "clinical",
+      "medical",
+      "protein",
+      "genomic",
+      "genomics",
+      "eeg",
+      "breastmnist",
+      "pneumoniamnist",
+      "cell biology",
+      "生物医学",
+      "医疗",
+      "医学",
+      "蛋白质",
+      "基因",
+      "脑电"
+    ],
+    "review_skills": [
+      "ai-science"
+    ],
+    "exclude_phrases": []
+  },
+  {
+    "id": "physics",
+    "en": "Physics & Scientific Computing",
+    "zh": "物理与科学计算",
+    "archives": [
+      "physics",
+      "astro-ph",
+      "gr-qc",
+      "hep-ex",
+      "hep-lat",
+      "hep-ph",
+      "hep-th",
+      "math-ph",
+      "nlin",
+      "nucl-ex",
+      "nucl-th",
+      "quant-ph",
+      "cond-mat"
+    ],
+    "terms": [
+      "physics",
+      "partial differential",
+      "fluid dynamics",
+      "quantum",
+      "physics-informed",
+      "物理",
+      "偏微分",
+      "流体",
+      "量子"
+    ],
+    "review_skills": [
+      "ai-science"
+    ],
+    "exclude_phrases": []
+  },
+  {
+    "id": "chem",
+    "en": "Chemistry & Materials",
+    "zh": "化学与材料",
+    "archives": [],
+    "terms": [
+      "chemistry",
+      "molecular",
+      "molecule",
+      "molecules",
+      "materials science",
+      "catalyst",
+      "化学",
+      "分子",
+      "材料科学",
+      "催化"
+    ],
+    "review_skills": [
+      "ai-science"
+    ],
+    "exclude_phrases": [
+      "强化学习"
+    ]
+  },
+  {
+    "id": "general",
+    "en": "General Methods",
+    "zh": "通用方法",
+    "archives": [],
+    "terms": [],
+    "review_skills": [],
+    "exclude_phrases": []
+  }
 ]

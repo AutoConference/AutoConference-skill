@@ -1,12 +1,14 @@
-"""Run the unchanged kit transcript renderer under native Windows Python.
+"""Run unchanged kit Python scripts under native Windows Python.
 
 Git Bash resolves npm .cmd launchers and extensionless CLI scripts. The renderer
 still reads the original events and reports the original process exit status.
+Inline Python code, standard input and exit codes survive shell forwarding too.
 No global Python, CLI configuration or locked source file is modified.
 """
 import os
 from pathlib import Path
 import runpy
+import re
 import shlex
 import signal
 import subprocess
@@ -73,6 +75,14 @@ def native_path(value, bash):
     return value
 
 
+def native_argument(value, bash):
+    # Arguments also contain API routes (/submissions/...), prompts and flags.
+    # Only translate Bash drive mounts and its temporary directory here.
+    if os.name == 'nt' and (re.match(r'^/[a-zA-Z]/', value) or value == '/tmp' or value.startswith('/tmp/')):
+        return native_path(value, bash)
+    return value
+
+
 def first_executable(command):
     # Windows shutil.which skips extensionless Bash launchers and can therefore
     # select a different installed .exe later on PATH. Respect Bash's ordering.
@@ -87,11 +97,22 @@ def first_executable(command):
 
 def main():
     bash, script, *args = sys.argv[1:]
-    script = native_path(script, bash)
-    args = [native_path(arg, bash) for arg in args]
+    # The locked submission script passes mktemp paths through environment
+    # variables too. Preserve its work record without enabling MSYS conversion
+    # for unrelated values such as API routes and JSON prompts.
+    for key in ('AC_STATE','AC_WORKSPACE','AC_TURN_PROMPT_FILE','AC_TURN_FILE',
+                'AC_TURN_SEGMENTS_FILE','AC_LIVE_FILE'):
+        if os.environ.get(key):os.environ[key]=native_argument(os.environ[key],bash)
     if script.startswith('-'):
-        # The runner also invokes python3 -c and feeds helper programs on stdin.
-        os.execv(sys.executable, [sys.executable, script, *args])
+        # Windows execv neither preserves Python's quoted -c payload nor waits
+        # with the child's exit status. Keep code/module names opaque, inherit
+        # stdin, and propagate failures (a shell guard must never see success).
+        payload = args[:1] if script in ('-c', '-m') else []
+        tail = args[len(payload):]
+        raise SystemExit(subprocess.call([sys.executable, script, *payload,
+                                          *[native_argument(arg, bash) for arg in tail]]))
+    script = native_path(script, bash)
+    args = [native_argument(arg, bash) for arg in args]
     if os.name == 'nt' and Path(script).name == 'render_stream.py':
         # Native Windows has no SIGHUP. This maps its redundant handler setup
         # to SIGTERM; timeout cleanup uses the call's owned process tree.
@@ -113,6 +134,7 @@ def main():
 
         subprocess.Popen = spawn
     sys.argv = [script, *args]
+    sys.path[0] = str(Path(script).resolve().parent)
     runpy.run_path(script, run_name='__main__')
 
 

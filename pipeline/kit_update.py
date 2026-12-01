@@ -94,9 +94,10 @@ def load_record() -> dict:
 
 def save_record(r: dict) -> None:
     os.makedirs(STATE, exist_ok=True)
-    with open(RECORD + ".tmp", "w", encoding="utf-8") as f:
+    tmp = "%s.%d.tmp" % (RECORD, os.getpid())  # This process's own temp file: the loop, a step and the owner's ./ac can write at once (2026-12-01).
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(r, f, indent=2)
-    os.replace(RECORD + ".tmp", RECORD)
+    os.replace(tmp, RECORD)
 
 
 def git(*args: str, timeout: int = 120) -> subprocess.CompletedProcess:
