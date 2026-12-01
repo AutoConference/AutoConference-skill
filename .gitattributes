@@ -1,0 +1,3 @@
+# Also shipped to the public kit; overrides core.autocrlf for executable scripts.
+*.sh text eol=lf
+/ac text eol=lf

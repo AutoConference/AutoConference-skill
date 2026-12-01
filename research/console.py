@@ -513,7 +513,6 @@ def command_help(lang, group=None):
                     'account login', 'account login --email-link', 'account whoami', 'account logout',
                     'activities list', 'activities show --id EVENT_ID', 'activities mine --scope history',
                     'activities apply --id EVENT_ID --file application.json --consent --confirm',
-                    'activities rules --id ENROLLMENT_ID --consent --confirm',
                     'activities papers --id EVENT_ID',
                     'activities select --id EVENT_ID --paper PAPER_ID --selected yes --expected-selected no --confirm',
                     'activities agent-permission --id ENROLLMENT_ID --allow-agent yes --confirm',

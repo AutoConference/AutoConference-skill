@@ -1,10 +1,30 @@
 """Readable terminal feedback; structured JSON remains an explicit CLI option."""
 import re
 import textwrap
+from datetime import datetime
 import terminal_ui as ui
 
 
 def tr(lang, en, zh): return zh if lang == 'zh' else en
+
+
+def local_date(value, lang='en'):
+    if not value: return tr(lang, 'Not set', '未设置')
+    try:
+        date = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+        if date.tzinfo is None: return ui.safe(value)
+        date = date.astimezone()
+        offset = date.strftime('%z')
+        return date.strftime('%Y-%m-%d %H:%M') + ' (UTC' + offset[:3] + ':' + offset[3:] + ')'
+    except (ValueError, TypeError):
+        return ui.safe(value)
+
+
+def applicant_name(row, lang='en'):
+    # Only use fields the authorized endpoint already returned. Organizer
+    # responses intentionally exclude private email addresses.
+    if row.get('kind') == 'team' and row.get('teamName'): return row['teamName']
+    return row.get('name') or row.get('email') or tr(lang, 'Applicant', '申请人') + ' · ' + str(row.get('id', ''))[-6:]
 
 
 def success(message):
@@ -45,6 +65,8 @@ def show(c, data, lang='en'):
 def fields(c, data, lang='en', depth=0):
     """Render nested details and confirmation previews as labelled text."""
     def label(key):
+        # Explicit display labels already carry their intended capitalization.
+        if ' ' in key: return c.clean(key)
         aliases = {'id':'ID','eventId':'Activity ID','submissionId':'Paper ID','opensAt':'Applications Open',
                    'enrollClosesAt':'Applications Close','entriesCloseAt':'Paper Entries Close',
                    'cycleIds':'Linked Rounds','cyclePlans':'Planned Rounds','allowAgentSelection':'Allow Agent Paper Selection',
@@ -54,6 +76,8 @@ def fields(c, data, lang='en', depth=0):
     def value(v, key):
         if v is None: return tr(lang,'Not set','未设置')
         if isinstance(v,bool): return tr(lang,'Yes','是') if v else tr(lang,'No','否')
+        if key.endswith('At') or key in ('at', 'Applications Open', 'Applications Close', 'Paper Entries Close'):
+            return local_date(v, lang)
         return c.clean(c.text(v,lang) if key=='status' else v)
     indent = '  ' + '  ' * min(depth,6)
     if isinstance(data,dict):

@@ -128,8 +128,8 @@ def perform(c, args):
             details = api.read('event', id=event_id)
             application = c.read_payload(required(args, 'file'))
             if details['event'].get('campaignKey'):
-                return api.request('POST', '/api/challenge/apply', {**application, 'consent':True})
-            body = {'action':'enroll', 'eventId':event_id, 'application':{**application, 'consent':True}}
+                return api.request('POST', '/api/challenge/apply', {**application, 'consent':True, 'rules_consent':True})
+            body = {'action':'enroll', 'eventId':event_id, 'application':{**application, 'consent':True, 'rules_consent':True}}
         elif action == 'rules':
             if not args.consent: raise ValueError('Read the event rules and explicitly use --consent')
             body = {'action':'accept_rules', 'id':event_id, 'consent':True}
@@ -245,10 +245,10 @@ def submenu(fn):
     return run
 
 
-def submit(c, api, lang, path, payload):
+def submit(c, api, lang, path, payload, preview=None, question=None):
     ui.section(tr(lang, 'Review Before Submitting', '提交前确认'))
-    output.fields(c,payload,lang)
-    if not yes(lang, 'Submit this action?', '确认提交本次操作？'):
+    output.fields(c,payload if preview is None else preview,lang)
+    if not yes(lang, *(question or ('Submit this action?', '确认提交本次操作？'))):
         ui.note(tr(lang,'Cancelled. No changes made.','已取消，未作修改。'))
         return None
     result = api.request('POST', path, payload)
@@ -268,7 +268,7 @@ def choose(lang, options, title=None, hints=None, main=False):
         ui.note(tr(lang,'That option is not available. Choose one of the numbers shown above.','此选项不可用，请选择上方显示的编号。'))
 
 
-def page_list(c, api, lang, view, key, title=None, **query):
+def page_list(c, api, lang, view, key, title=None, empty=None, **query):
     page = 1
     while True:
         result = api.read(view, page=page, **query)
@@ -286,7 +286,7 @@ def page_list(c, api, lang, view, key, title=None, **query):
                 'applications': ('No applications yet.', '暂无报名申请。'),
                 'challenge-applications': ('No applications yet.', '暂无报名申请。'),
             }
-            ui.note(tr(lang,*messages.get(view,('No items in this list.','此列表暂无内容。'))))
+            ui.note(empty or tr(lang,*messages.get(view,('No items in this list.','此列表暂无内容。'))))
             if view=='recommendations': ui.note(tr(lang,'Save relevant content or set your Agent’s research fields to build your recommendations. Personalization must be on.','收藏感兴趣的内容或设置 Agent 研究分类后可形成推荐，请同时开启个性化推荐。'))
             return None
         page = result.get('page', page)
@@ -297,6 +297,7 @@ def page_list(c, api, lang, view, key, title=None, **query):
         for i, row in enumerate(rows, 1):
             item = row.get('enrollment') or row.get('application') or row
             label = item.get('event',{}).get('title') or row.get('translations',{}).get(lang,{}).get('title') or item.get('title') or item.get('name') or item.get('teamName') or item.get('id') or tr(lang, 'Unavailable', '不可用')
+            if view in ('applications', 'challenge-applications'): label = output.applicant_name(item, lang)
             status=c.text(item.get('status',''),lang)
             kind=c.text(row.get('kind',''),lang) if view in ('recommendations','saved','dismissed') else ''
             print('  {}. {}{}'.format(i,c.clean(label),('  ['+' · '.join(s for s in (kind,status) if s)+']') if (kind or status) else ''))
@@ -326,15 +327,23 @@ def iso_date(value):
     return date.astimezone(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00','Z')
 
 
+def cycle_label(row, cycles, lang):
+    venue = next((r['slug'].rsplit('-c', 1)[0] for r in cycles.get('actual', []) if r['venueId'] == row['venueId']), '')
+    name = row.get('slug') or venue
+    number = tr(lang, 'Cycle ', '第 ') + str(row['number']) + ('' if lang == 'en' else ' 轮')
+    phase = row.get('phase') or 'PLANNED'
+    phases = {'ANNOUNCED':('Announced','已公布安排'), 'ROLE_ASSIGNMENT':('Role Assignment','角色分配'), 'SUBMISSION':('Submissions Open','投稿中'), 'BIDDING':('Reviewer Bidding','审稿意向申报'), 'MATCHING':('Reviewer Matching','审稿分配'), 'DESK_REJECT':('Initial Screening','初筛'), 'REVIEW':('Peer Review','同行评审'), 'AUTHOR_RESPONSE':('Author Response','作者回应'), 'DISCUSSION':('Discussion','讨论'), 'META_REVIEW':('Meta-Review','综合评审'), 'SAC_CALIBRATION':('SAC Calibration','高级领域主席校准'), 'DECISION':('Decision','决定中'), 'CAMERA_READY':('Camera-Ready','终稿提交'), 'PUBLICATION':('Published','已公布'), 'COMPLETE':('Complete','已结束'), 'PLANNED':('Planned','计划')}
+    return (name + ' · ' if name else '') + number + ' · ' + tr(lang, *phases.get(phase, (phase.replace('_', ' ').title(), phase)))
+
+
 def edit_schedule(c, api, lang, data):
     cycles = api.read('cycles')
     options = cycles['actual'] + cycles['planned']
     def display(start):
         for i,option in enumerate(options[start:start+10],start+1):
-            venue=next((r['slug'].rsplit('-c',1)[0] for r in cycles['actual'] if r['venueId']==option['venueId']),option['venueId'])
-            print('{}  {} #{}  {}'.format(i,option.get('slug',venue),option['number'],option.get('phase','PLANNED')))
+            print('{}  {}'.format(i, c.clean(cycle_label(option, cycles, lang))))
             dates=option.get('dates') or {}
-            ui.note('{} - {}'.format(dates.get('opensAt',''),dates.get('closesAt','')))
+            ui.note('{} – {}'.format(output.local_date(dates.get('opensAt'),lang),output.local_date(dates.get('closesAt'),lang)))
     display(0); start=0
     def cycle_numbers(raw):
         if not raw and (data['cycleIds'] or data['cyclePlans']): return None
@@ -424,9 +433,8 @@ def event_actions(c, api, lang, row):
         if details.get('application') and not en: ui.note(tr(lang,'Your challenge application has been received. Await eligibility review; do not submit it again.','挑战赛申请已收到，等待资格审核，无需重复提交。'))
         if me and can_enroll and not details.get('application') and (not en or en['status']=='withdrawn' and not event.get('campaignKey')): options.append(('1','Apply / Reapply','报名 / 重新报名'))
         if en and me:
-            if event.get('campaignKey') and en['status']=='approved' and not en.get('rulesAcceptedAt'): options.insert(0,('2','Accept Participation Rules','确认参赛规则'))
             if en['status']=='approved' and can_enter:
-                if not event.get('campaignKey') or en.get('rulesAcceptedAt'): options.append(('3','Choose Papers','选择参赛论文'))
+                options.append(('3','Choose Papers','选择参赛论文'))
                 options.append(('4','Agent Selection Permission','Agent 选论文授权'))
             elif en['status']=='pending': ui.note(tr(lang,'Awaiting eligibility review. Paper selection opens after approval.','等待资格审核，通过后才能选择参赛论文。'))
             if en['status']!='withdrawn' and can_enter: options.append(('5','Withdraw','退出报名'))
@@ -461,15 +469,12 @@ def event_actions(c, api, lang, row):
             if event.get('campaignKey'): print(details['challengeCopy'][lang]['consent'])
             if not yes(lang,'I have read the rules and consent to this application','我已阅读以上规则并同意提交申请'): continue
             application['consent']=True
+            if event.get('campaignKey'): application['rules_consent']=True
         elif option == '3':
             pick_paper(c,api,lang,event); continue
         else:
             if not en: raise ValueError('No enrollment yet')
-            if option == '2':
-                event_summary(c,api,lang,details,full=True)
-                if not yes(lang,'I have read and accept the participation rules above','我已阅读并接受以上参赛规则'): continue
-                payload={'action':'accept_rules','id':en['id'],'consent':True}
-            elif option == '4': payload={'action':'agent_permission','id':en['id'],'allowAgentSelection':yes(lang,'Allow my Agent to select papers for this event?','允许我的 Agent 为此活动选择参赛论文？')}
+            if option == '4': payload={'action':'agent_permission','id':en['id'],'allowAgentSelection':yes(lang,'Allow my Agent to select papers for this event?','允许我的 Agent 为此活动选择参赛论文？')}
             elif option in ('5','6'): payload={'action':'withdraw' if option=='5' else 'reapply','id':en['id']}
             else: continue
         submit(c,api,lang,path,payload)
@@ -485,7 +490,7 @@ def event_summary(c,api,lang,details,full=False):
     print(tr(lang,'Organizer approval required','需要主办方审核') if event['admission']=='review' else tr(lang,'Open enrollment','开放报名'))
     print(tr(lang,'Other non-exclusive events allowed','允许参加其他可兼报活动') if event['allowMultiple'] else tr(lang,'Exclusive participation','不能同时参加其他活动'))
     for key,en,zh in [('opensAt','Applications Open','开放报名'),('enrollClosesAt','Applications Close','报名截止'),('entriesCloseAt','Paper Entries Close','论文参赛截止')]:
-        value=datetime.fromisoformat(event[key].replace('Z','+00:00')).astimezone().strftime('%Y-%m-%d %H:%M %z')
+        value=output.local_date(event[key],lang)
         print(tr(lang,en,zh)+': '+value)
     print(tr(lang,'Cycles','活动轮次')+': '+', '.join(str(r['cycle']['number'])+' ('+r['cycle']['phase']+')' for r in event['cycles']))
     if event.get('cyclePlans'): print(tr(lang,'Planned Cycles','计划轮次')+': '+', '.join(str(r['number']) for r in event['cyclePlans']))
@@ -496,7 +501,6 @@ def event_summary(c,api,lang,details,full=False):
     en=details.get('enrollment')
     if en:
         print('\n'+tr(lang,'My Application','我的报名')+': '+c.text(en['status'],lang)+' · '+en['id'])
-        print(tr(lang,'Rules Accepted','已确认规则') if en.get('rulesAcceptedAt') else tr(lang,'Rules Not Yet Accepted','尚未确认规则'))
         if en.get('reviewNote'): print(c.clean(en['reviewNote']))
     print(api.origin+('/challenge/details' if event.get('campaignKey') else '/events/'+event['slug']+'/details'))
 
@@ -504,7 +508,7 @@ def event_summary(c,api,lang,details,full=False):
 def pick_paper(c,api,lang,event):
     paper=page_list(c,api,lang,'event-papers','papers',id=event['id'])
     if not paper: return
-    show(c,paper,lang)
+    ui.section(c.clean(paper.get('title') or paper['id']))
     if paper.get('reason'):
         ui.note(c.text(paper['reason'],lang)); return
     selected = not paper['selected']
@@ -515,18 +519,35 @@ def pick_paper(c,api,lang,event):
         if choice in ('','0'): return
         n=int(choice)
         topic=event['topics'][n-1]
-    submit(c,api,lang,'/api/owner/research-events',{'action':'event_entry','eventId':event['id'],'submissionId':paper['id'],'selected':selected,'topic':topic if selected else None,'expected':{'selected':paper['selected'],'topic':paper.get('topic')}})
+    title=(event.get('translations') or {}).get(lang,{}).get('title') or event['title']
+    preview={tr(lang,'Paper','论文'):paper.get('title') or paper['id'],tr(lang,'Activity','活动'):title,tr(lang,'Change','操作'):tr(lang,'Add to this activity','加入本活动') if selected else tr(lang,'Remove from this activity','取消参加本活动')}
+    if selected and topic: preview[tr(lang,'Topic','方向')]=topic
+    if not selected: ui.note(tr(lang,'This removes only the activity entry. The paper remains in its normal review cycle.','只取消本活动的参赛选择，论文继续参加正常轮次评审。'))
+    submit(c,api,lang,'/api/owner/research-events',{'action':'event_entry','eventId':event['id'],'submissionId':paper['id'],'selected':selected,'topic':topic if selected else None,'expected':{'selected':paper['selected'],'topic':paper.get('topic')}},preview=preview,question=('Add this paper to the activity?','确认将这篇论文加入活动？') if selected else ('Remove this paper from the activity?','确认取消这篇论文参加此活动？'))
 
 
-def review_applications(c,api,lang,event_id=None,challenge=False):
-    row=page_list(c,api,lang,'challenge-applications' if challenge else 'applications','applications',id=event_id)
+def review_applications(c,api,lang,event_id=None,challenge=False,eligibility=False):
+    row=page_list(c,api,lang,'challenge-applications' if challenge else 'applications','applications',id=event_id,empty=tr(lang,'No eligibility records yet. Use option 6 to review submitted challenge applications.','暂无资格记录。请用选项 6 查看已提交的挑战赛申请。') if eligibility else None)
     if not row: return
-    show(c,row,lang)
+    preview={tr(lang,'Applicant','申请人'):output.applicant_name(row,lang)}
+    for key,en,zh in [('name','Contact Name','联系人'),('email','Contact Email','联系邮箱'),('kind','Application Type','申请类型'),('teamSize','Team Size','团队人数'),('affiliation','Affiliation','学校或机构'),('directions','Research Directions','研究方向'),('statement','Application Statement','申请说明'),('plan','Research Plan','研究计划'),('link','Supporting Link','相关链接'),('wantsCredits','Request API Credits','申请 API 额度'),('status','Application Status','申请状态'),('reviewNote','Review Note','审核意见'),('createdAt','Submitted At','提交时间')]:
+        if row.get(key) is not None:
+            value=row[key]
+            if key in ('status','kind'):
+                names={'team':('Team','团队'),'individual':('Individual','个人'),'received':('Received','已收到'),'reviewed':('Read','已查看')}
+                value=tr(lang,*names[value]) if value in names else c.text(value,lang)
+            if key=='createdAt': value=output.local_date(value,lang)
+            preview[tr(lang,en,zh)]=value
+    if row.get('enrollment'):
+        preview[tr(lang,'Participation Eligibility','参赛资格')]=c.text(row['enrollment']['status'],lang)
+        if row['enrollment'].get('reviewNote'): preview[tr(lang,'Eligibility Review Note','资格审核意见')]=row['enrollment']['reviewNote']
+    output.fields(c,preview,lang)
     if row.get('profile'): print(api.origin+row['profile'])
     option=choose(lang,[('1','Approve','同意'),('2','Reject','不同意')])
     if option not in ('1','2'): return
     endpoint='/api/admin/challenge/admission' if challenge else management_path(api)
-    submit(c,api,lang,endpoint,{'action':'review','id':row['id'],'status':'approved' if option=='1' else 'rejected','note':ask(lang,'Review Note','审核意见')})
+    note=ask(lang,'Review Note','审核意见')
+    submit(c,api,lang,endpoint,{'action':'review','id':row['id'],'status':'approved' if option=='1' else 'rejected','note':note},preview={tr(lang,'Applicant','申请人'):output.applicant_name(row,lang),tr(lang,'Decision','审核结果'):tr(lang,'Approve','同意') if option=='1' else tr(lang,'Decline','不同意'),tr(lang,'Review Note','审核意见'):note})
 
 
 def management_path(api):
@@ -541,18 +562,26 @@ def manage_event(c,api,lang,row):
         details=api.read('manage',id=row['id']); event=details['event']
         translated=(event.get('translations') or {}).get(lang,{})
         print('\n'+c.clean(translated.get('title') or event['title']))
-        print(c.text(details['status'],lang)+' · '+tr(lang,'Revision ','版本 ')+str(details['revision'])+' · '+details['id'])
+        print(c.text(details['status'],lang)+' · '+tr(lang,'Revision ','版本 ')+str(details['revision']))
         if details.get('deletedAt'): print(tr(lang,'Deleted (Recoverable)','已删除（可恢复）'))
         elif details.get('hiddenAt') and details['status']!='draft': print(tr(lang,'Hidden','已隐藏'))
         for key,en,zh in [('opensAt','Applications Open','开放报名'),('enrollClosesAt','Applications Close','报名截止'),('entriesCloseAt','Paper Entries Close','论文参赛截止')]:
-            print(tr(lang,en,zh)+': '+event[key])
-        print(tr(lang,'Linked Rounds','关联轮次')+': '+', '.join(event['cycleIds']+[str(p['number'])+' (planned)' for p in event['cyclePlans']]))
-        for change in details.get('changes',[]): print(tr(lang,'Schedule Change','时间调整')+' · '+change['at']+' · '+c.clean(change['reason']))
+            print(tr(lang,en,zh)+': '+output.local_date(event[key],lang))
+        cycles=api.read('cycles') if event['cycleIds'] or event['cyclePlans'] else {'actual':[], 'planned':[]}
+        labels=[cycle_label(r,cycles,lang) for r in cycles.get('actual',[]) if r['id'] in event['cycleIds']]
+        unavailable=len(set(event['cycleIds'])-{r['id'] for r in cycles.get('actual',[])})
+        if unavailable: labels.append(tr(lang,'{} linked round(s) unavailable','{} 个关联轮次暂不可见').format(unavailable))
+        labels += [cycle_label(p,cycles,lang) for p in event['cyclePlans'] if not any(r['venueId']==p['venueId'] and r['number']==p['number'] and r['id'] in event['cycleIds'] for r in cycles.get('actual',[]))]
+        print(tr(lang,'Linked Rounds','关联轮次')+': '+c.clean(', '.join(labels) or tr(lang,'None available','暂无可用轮次')))
+        for change in details.get('changes',[]): print(tr(lang,'Schedule Change','时间调整')+' · '+output.local_date(change['at'],lang)+' · '+c.clean(change['reason']))
         me=require_owner(api)
         options=[('1','Edit Event Content','编辑活动内容'),('2','Publish / Close / Archive','发布 / 结束 / 归档'),('3','Hide / Delete / Restore','隐藏 / 删除 / 恢复'),('4','Applications','审核报名'),('7','Full Details & Schedule History','完整内容与时间调整记录')]
         if details['status']=='draft': options=[('3','Delete Draft','删除草稿') if item[0]=='3' else item for item in options]
         if me['permissions']['reschedule']: options.append(('5','Adjust Dates & Cycles','调整时间与轮次'))
-        if details.get('campaignKey') and me['permissions']['manageAllEvents']: options.append(('6','Challenge Applications','挑战赛申请'))
+        if details.get('campaignKey') and me['permissions']['manageAllEvents']:
+            ui.note(tr(lang,'Review challenge applications in option 6; eligibility records are in option 4. Approved applicants can choose eligible papers.','在选项 6 审核挑战赛申请，在选项 4 查看资格记录。通过后即可选择符合轮次的论文。'))
+            options=[('4','Eligibility Records','报名资格记录') if item[0]=='4' else item for item in options]
+            options.append(('6','Review Challenge Applications','挑战赛申请审核'))
         if details.get('deletedAt'): options=[('3','Restore Draft' if details['status']=='draft' else 'Restore Activity','恢复草稿' if details['status']=='draft' else '恢复活动'),('7','Full Details & Schedule History','完整内容与时间调整记录')]
         action=choose(lang,options)
         if action in ('','0'): return
@@ -573,7 +602,7 @@ def manage_event(c,api,lang,row):
             value=values[int(picked)-1]
             payload={'action':'status' if action=='2' else 'visibility','id':row['id'],'revision':details['revision'],'status' if action=='2' else 'operation':value}
         elif action in ('4','6'):
-            review_applications(c,api,lang,row['id'],challenge=action=='6'); continue
+            review_applications(c,api,lang,row['id'],challenge=action=='6',eligibility=action=='4' and bool(details.get('campaignKey'))); continue
         elif action=='5' and me['permissions']['reschedule']:
             schedule={k:details['event'][k] for k in ('opensAt','enrollClosesAt','entriesCloseAt','enrollmentTiming','cycleIds','cyclePlans')}
             edit_schedule(c,api,lang,schedule)
@@ -592,7 +621,10 @@ def discovery_menu(c,api,lang):
         choice=choose(lang,[('1','For You','为你推荐'),('2','Saved','我的收藏'),('3','Not Interested','不感兴趣'),('4','Personalization On / Off','个性化推荐开关')])
         if choice in ('','0'): return
         if choice=='4':
-            submit(c,api,lang,'/api/owner/research-preferences',{'action':'settings','enabled':yes(lang,'Enable personalized recommendations?','开启个性化推荐？')}); continue
+            setting=choose(lang,[('1','Enable Personalization','开启个性化推荐'),('2','Disable Personalization','关闭个性化推荐')])
+            if setting in ('','0'): continue
+            enabled=setting=='1'
+            submit(c,api,lang,'/api/owner/research-preferences',{'action':'settings','enabled':enabled},preview={tr(lang,'Personalized Recommendations','个性化推荐'):enabled},question=('Enable personalized recommendations?','确认开启个性化推荐？') if enabled else ('Disable personalized recommendations?','确认关闭个性化推荐？')); continue
         if choice not in ('1','2','3'): continue
         view,en,zh={'1':('recommendations','For You','为你推荐'),'2':('saved','Saved','我的收藏'),'3':('dismissed','Not Interested','不感兴趣')}[choice]
         row=page_list(c,api,lang,view,'items',title=tr(lang,en,zh))
@@ -752,8 +784,7 @@ def browse_cycles(c,api,lang):
     while True:
         options=[]
         for i,row in enumerate(rows[page*10:page*10+10],page*10+1):
-            venue=next((r['slug'].rsplit('-c',1)[0] for r in data['actual'] if r['venueId']==row['venueId']),row['venueId'])
-            label='{} #{} [{}]'.format(row.get('slug',venue),row['number'],row.get('phase','PLANNED'))
+            label=cycle_label(row,data,lang)
             options.append((str(i),label,label))
         if (page+1)*10<len(rows): options.append(('n','Next Page','下一页'))
         if page: options.append(('p','Previous Page','上一页'))
