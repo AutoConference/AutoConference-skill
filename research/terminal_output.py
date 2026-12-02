@@ -100,7 +100,12 @@ def fields(c, data, lang='en', depth=0):
 
 
 def result(c, data, lang, action, payload):
+    reply = data if isinstance(data, dict) else {}
     messages = {
+        'whole_enroll': ('Already enrolled for the whole challenge.' if reply.get('alreadyEnrolled') else 'Enrolled for the whole challenge. View it in My Current Activities.', '已加入整场挑战赛，无需重复报名。' if reply.get('alreadyEnrolled') else '已加入整场挑战赛，可在我的当前活动查看。'),
+        'credits': ('API credits application submitted. Participation does not need approval.', 'API 额度申请已提交，参赛无需审核。'),
+        'confirm-paper': ('Paper confirmed and activity choices saved.', '论文已确认提交，参赛选择已保存。'),
+        'credit_review': ('API credits approved. Participation is unchanged.' if payload.get('status')=='approved' else 'API credits declined. Participation is unchanged.', 'API 额度已批准，不影响参赛。' if payload.get('status')=='approved' else 'API 额度已拒绝，不影响参赛。'),
         'enroll': ('Application submitted.', '报名已提交。'),
         'withdraw': ('Participation withdrawn.', '已退出活动。'),
         'reapply': ('Application resubmitted for review.', '已重新提交报名，等待审核。'),
@@ -122,6 +127,7 @@ def result(c, data, lang, action, payload):
         show(c,data,lang)
         return
     success(tr(lang,*messages[action]))
+    if action=='whole_enroll' and reply.get('creditsRequested'): ui.note(tr(lang,'Your API credits application is recorded separately.','API 额度申请已单独记录。'))
     if action in ('enroll','reapply') and isinstance(data,dict):
         status=data.get('status')
         if status=='approved': ui.note(tr(lang,'You are enrolled. Select a paper during its submission window.','报名已通过，请在投稿期间选择论文。'))

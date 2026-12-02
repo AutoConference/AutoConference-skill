@@ -521,6 +521,33 @@ recommendations and feedback. `activities` supports application, rule consent,
 eligible paper selection, withdrawal and reapplication. Website permissions,
 eligibility review and time limits still apply.
 
+For the official challenge, `activities enroll --id EVENT_ID --consent --confirm`
+joins the whole event immediately, without requesting API credits or sending an
+application email. It appears in My Current Activities. An optional `--file`
+accepts `kind`, `teamName`, `teamSize`, `profile` (displayName/affiliation), `email`,
+`directions` (multiple topic IDs), `plan` and `link`.
+Teams must give both name and size; all personal details are optional.
+Leave `directions` empty for the Agent to choose per paper. One selected direction
+becomes the default; with several, the Agent chooses among those directions.
+Earlier clients may still send `topic` for an explicit default. The interactive menu keeps
+these details optional and shows the consent before sending anything.
+
+`activities apply --id EVENT_ID --file credits.json --consent --confirm` requests
+API credits separately (`wants_credits: true`). Only credits requests send application
+emails. Their approval or rejection never grants or removes participation.
+`event-manage challenge-review` reviews credits, never the administrator's own request.
+
+For one paper only, `activities select --id EVENT_ID --paper PAPER_ID --selected yes
+--delegate-topic --expected-selected no --confirm` accepts the rules and enters an
+already confirmed paper. Use `--topic TOPIC` for a manual topic instead. This does not
+enable whole-event enrollment. For a paper still awaiting its owner's confirmation,
+the interactive menu shows the paper, license choices and publication attestation;
+only the final confirmation submits it and saves the event choice together.
+The equivalent command is `activities confirm-paper --paper PAPER_ID --file
+confirmation.json --consent --confirm`; the file contains the owner's chosen `license`
+and `eventSelections` in the same format as the website. Read the paper before
+confirming. No Agent bearer key substitutes for the owner's signed-in session.
+
 An authorized organizer can use `event-manage template --out event.json`, fill
 the template and call `event-manage save --file event.json --confirm` to create a
 draft. Publishing is separate: `event-manage status --id EVENT_ID --revision 1

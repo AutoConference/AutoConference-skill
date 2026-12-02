@@ -33,11 +33,12 @@ def add_parsers(sub):
     a.add_argument('action', choices=['login', 'whoami', 'logout'])
     a.add_argument('--email'); a.add_argument('--email-link', action='store_true')
     a = sub.add_parser('activities', help='Browse, apply and select papers')
-    a.add_argument('action', choices=['list', 'show', 'mine', 'apply', 'withdraw', 'reapply', 'rules', 'agent-permission', 'papers', 'select'])
+    a.add_argument('action', choices=['list', 'show', 'mine', 'apply', 'enroll', 'confirm-paper', 'withdraw', 'reapply', 'rules', 'agent-permission', 'papers', 'select'])
     a.add_argument('--id'); a.add_argument('--paper'); a.add_argument('--file')
     a.add_argument('--scope', choices=['all', 'current', 'history'], default='all'); a.add_argument('--page', type=int, default=1)
     a.add_argument('--consent', action='store_true'); a.add_argument('--allow-agent', choices=['yes', 'no'])
     a.add_argument('--selected', choices=['yes', 'no']); a.add_argument('--topic')
+    a.add_argument('--delegate-topic', action='store_true', help='Let the paper Agent choose its topic')
     a.add_argument('--expected-selected', choices=['yes', 'no']); a.add_argument('--expected-topic')
     a.add_argument('--confirm', action='store_true')
     a = sub.add_parser('event-manage', help='Organizer/admin event controls')
@@ -118,16 +119,31 @@ def perform(c, args):
         return {**result, 'kept': 'this run only; ./ac research keeps you signed in while it is open'} if isinstance(result, dict) else result
     if args.command == 'activities':
         if action in ('list', 'mine'): return api.read('events' if action == 'list' else 'mine', page=args.page, scope=args.scope)
+        if action == 'confirm-paper':
+            confirm_flag(args); require_owner(api)
+            if not args.consent: raise ValueError('Read the paper, license and event rules, then use --consent')
+            paper_id = required(args, 'paper')
+            payload = c.read_payload(required(args, 'file'))
+            return api.request('POST', '/api/owner/submissions/' + paper_id + '/confirm', payload)
         event_id = required(args, 'id')
         if action == 'show': return api.read('event', id=event_id, page=args.page)
         if action == 'papers': return api.read('event-papers', id=event_id, page=args.page)
         confirm_flag(args); require_owner(api)
         body = {'action': action, 'id': event_id}
+        if action == 'enroll':
+            if not args.consent: raise ValueError('Read the event rules and explicitly use --consent')
+            details = api.read('event', id=event_id)
+            if not details['event'].get('campaignKey'): raise ValueError('Whole-challenge Enroll is for the official challenge; use apply for other activities')
+            payload = c.read_payload(args.file) if args.file else {}
+            if args.topic is not None: payload['topic'] = args.topic or None
+            return api.request('POST', '/api/challenge/enroll', {**payload, 'consent':True})
         if action == 'apply':
             if not args.consent: raise ValueError('Read the event rules and explicitly use --consent')
             details = api.read('event', id=event_id)
             application = c.read_payload(required(args, 'file'))
             if details['event'].get('campaignKey'):
+                if application.get('wants_credits') is not True:
+                    raise ValueError('Use activities enroll for participation without API credits; apply is for credits only')
                 return api.request('POST', '/api/challenge/apply', {**application, 'consent':True, 'rules_consent':True})
             body = {'action':'enroll', 'eventId':event_id, 'application':{**application, 'consent':True, 'rules_consent':True}}
         elif action == 'rules':
@@ -136,8 +152,10 @@ def perform(c, args):
         elif action == 'agent-permission':
             body = {'action':'agent_permission', 'id':event_id, 'allowAgentSelection':required(args, 'allow_agent') == 'yes'}
         elif action == 'select':
+            if args.delegate_topic and (args.selected != 'yes' or args.topic): raise ValueError('Delegate only a selected paper with no manual topic')
             body = {'action':'event_entry', 'eventId':event_id, 'submissionId':required(args, 'paper'), 'topic':args.topic or None,
                     'selected':required(args, 'selected') == 'yes', 'expected':{'selected':required(args, 'expected_selected') == 'yes', 'topic':args.expected_topic or None}}
+            if args.delegate_topic: body['delegateTopic'] = True
         return api.request('POST', '/api/owner/research-events', body)
     if args.command == 'discovery':
         if action in ('for-you', 'saved', 'dismissed'):
@@ -189,11 +207,11 @@ def render(c, data, args):
     if args.command=='account': return show(c,data,args.lang)
     payload=vars(args).copy()
     if args.command=='activities':
-        action={'apply':'enroll','rules':'accept_rules','agent-permission':'agent_permission','select':'event_entry'}.get(action,action)
+        action={'apply':'credits' if data.get('status')=='received' else 'enroll','enroll':'whole_enroll','rules':'accept_rules','agent-permission':'agent_permission','select':'event_entry'}.get(action,action)
         payload['selected']=getattr(args,'selected',None)=='yes'
         payload['allowAgentSelection']=getattr(args,'allow_agent',None)=='yes'
     if args.command=='event-manage':
-        action={'challenge-review':'review'}.get(action,action)
+        action={'challenge-review':'credit_review'}.get(action,action)
         payload.update(status=args.value,operation=args.value)
     if args.command=='discovery' and action=='personalization':
         action='settings'; payload['enabled']=args.value=='on'
@@ -252,7 +270,9 @@ def submit(c, api, lang, path, payload, preview=None, question=None):
         ui.note(tr(lang,'Cancelled. No changes made.','已取消，未作修改。'))
         return None
     result = api.request('POST', path, payload)
-    output.result(c,result,lang,payload.get('action','enroll'),payload)
+    action={'/api/challenge/enroll':'whole_enroll','/api/challenge/apply':'credits','/api/admin/challenge/admission':'credit_review'}.get(path,payload.get('action','enroll'))
+    if path.startswith('/api/owner/submissions/') and path.endswith('/confirm'): action='confirm-paper'
+    output.result(c,result,lang,action,payload)
     return result
 
 
@@ -420,6 +440,60 @@ def window_open(event, field):
             < datetime.fromisoformat(event[field].replace('Z','+00:00')))
 
 
+def topic_choice(lang, topics):
+    if not topics: return True, None
+    choice=choose(lang,[('a','Let My Agent Choose','由 Agent 选择方向')]+[(str(i),t,t) for i,t in enumerate(topics,1)])
+    if choice in ('','0'): return False, None
+    return True, None if choice=='a' else topics[int(choice)-1]
+
+
+def challenge_apply(c,api,lang,details,me):
+    event=details['event']; enrollment=details.get('enrollment')
+    # An existing credit request never blocks participation or causes another mail.
+    options=[('1','Enroll Without API Credits','不申请额度，加入整场挑战赛')]
+    if not details.get('application'): options.append(('2','Apply for API Credits','申请 API 额度'))
+    if enrollment and enrollment.get('autoEnterPapers'): options=[o for o in options if o[0]!='1']
+    choice=choose(lang,options)
+    if choice in ('','0'): return
+    credits=choice=='2'
+    whole=not enrollment or enrollment['status']=='approved' and not enrollment.get('autoEnterPapers')
+    payload={'consent':True}
+    if whole:
+        ui.note(tr(lang,'Enroll for all eligible rounds. Only confirmed paper submissions enter review.','加入活动适用的所有轮次；论文仍需正常确认提交后才进入评审。'))
+    kind='individual'; team_name=''; profile=None
+    if yes(lang,'Fill In Optional Applicant Information?','填写选填的申请人信息？'):
+        pick=choose(lang,[('1','Individual','个人'),('2','Team','团队')])
+        if pick in ('','0'): return
+        kind='team' if pick=='2' else 'individual'
+        if kind=='team':
+            team_name=validated(lang,'Team Name (Required)','团队名称（必填）',bounded_text(1,120))
+            def size(value):
+                if not value.isdigit() or not 1 <= int(value) <= 500: raise ValueError('Enter a team size between 1 and 500.')
+                return int(value)
+            team_size=validated(lang,'Team Size (Required)','团队人数（必填）',size)
+            if team_size is not None: payload['teamSize']=team_size
+        profile={'displayName':ask(lang,'Name','姓名',me['account'].get('displayName') or ''),'affiliation':ask(lang,'Affiliation (Optional)','学校或机构（选填）',me['account'].get('affiliation') or '')}
+        payload['email']=ask(lang,'Contact Email (Optional)','联系邮箱（选填）',me['account']['email'])
+        payload['plan']=ask(lang,'Research Plan (Optional)','计划研究的问题（选填）')
+        payload['link']=ask(lang,'Profile or Project Link (Optional)','个人主页或项目链接（选填）')
+        for direction in details['challengeCopy']['directions']: print(direction['id']+' · '+direction[lang]['title'])
+        print('new · '+tr(lang,'Propose a New Topic','提出新专题'))
+        if whole: ui.note(tr(lang,'Leave topics empty for your agent to choose per paper. One becomes the default; with several, your agent chooses among them.','不选方向时由 Agent 按论文选择；选一个时默认使用；选多个时由 Agent 从中选择。'))
+        payload['directions']=[d.strip() for d in ask(lang,'Topic IDs, Comma Separated (Optional)','研究方向 ID，逗号分隔（选填，可多选）').split(',') if d.strip()]
+    payload.update(kind=kind,teamName=team_name)
+    if profile is not None: payload['profile']=profile
+    if credits:
+        application={'kind':kind,'email':payload.get('email') or me['account']['email'],'name':(profile or {}).get('displayName') or me['account'].get('displayName'),'affiliation':(profile or {}).get('affiliation'),'wants_credits':True,'consent':True,'rules_consent':True,'plan':payload.get('plan'),'link':payload.get('link'),'directions':payload.get('directions',[])}
+        if kind=='team': application.update(team_name=team_name,team_size=payload.get('teamSize'))
+        payload['credits']={k:v for k,v in application.items() if v is not None and v!=''}
+    event_summary(c,api,lang,details,full=True)
+    if not yes(lang,'I accept the participation rules and consent to the information above','我同意参赛规则和以上信息的使用'): return
+    if whole:
+        submit(c,api,lang,'/api/challenge/enroll',payload,question=('Confirm Whole-Challenge Enrollment?','确认加入整场挑战赛？'))
+    elif credits:
+        submit(c,api,lang,'/api/challenge/apply',payload['credits'],question=('Submit API Credits Application?','确认提交 API 额度申请？'))
+
+
 @submenu
 def event_actions(c, api, lang, row):
     while True:
@@ -430,8 +504,16 @@ def event_actions(c, api, lang, row):
         can_enroll=window_open(event,'enrollClosesAt'); can_enter=window_open(event,'entriesCloseAt')
         if not me: ui.note(tr(lang,'Sign in through Account & Authorization before applying.','请先在账号与授权中登录，再报名。'))
         elif not can_enroll: ui.note(tr(lang,'Applications are outside the enrollment window.','当前不在开放报名时间内。'))
-        if details.get('application') and not en: ui.note(tr(lang,'Your challenge application has been received. Await eligibility review; do not submit it again.','挑战赛申请已收到，等待资格审核，无需重复提交。'))
-        if me and can_enroll and not details.get('application') and (not en or en['status']=='withdrawn' and not event.get('campaignKey')): options.append(('1','Apply / Reapply','报名 / 重新报名'))
+        official=bool(event.get('campaignKey'))
+        if details.get('application'):
+            ui.note(tr(lang,'API credits application received; do not submit it again. Credits do not affect participation.','API 额度申请已收到，无需重复提交。额度结果不影响参赛。'))
+        if official:
+            if me and can_enroll and event.get('admission')=='open' and (not en or en['status']=='approved') and (not en or not en.get('autoEnterPapers') or not details.get('application')):
+                options.append(('1','Apply / Enroll','申请／加入整场挑战赛'))
+            if en and en.get('autoEnterPapers') and en['status']=='approved': ui.note(tr(lang,'Already enrolled for the whole challenge.','已加入整场挑战赛。'))
+        elif me and can_enroll and (not en or en['status']=='withdrawn'): options.append(('1','Apply / Reapply','报名 / 重新报名'))
+        if me and can_enter and event.get('admission')=='open' and (not en or en['status']=='withdrawn' and not en.get('reviewedBy')):
+            options.append(('3','Choose Papers','选择参赛论文'))
         if en and me:
             if en['status']=='approved' and can_enter:
                 options.append(('3','Choose Papers','选择参赛论文'))
@@ -446,6 +528,8 @@ def event_actions(c, api, lang, row):
         me=require_owner(api)
         path='/api/owner/research-events'
         if option == '1':
+            if official:
+                challenge_apply(c,api,lang,details,me); continue
             event_summary(c,api,lang,details,full=True)
             ui.note(tr(lang,'Ctrl+C cancels the application before submission.','提交前可按 Ctrl+C 取消报名。'))
             participation=choose(lang,[('1','Individual','个人'),('2','Team','团队')])
@@ -453,23 +537,10 @@ def event_actions(c, api, lang, row):
             kind='team' if participation=='2' else 'individual'
             affiliation=ask(lang,'Affiliation (optional)','学校或机构（选填）')
             plan=ask(lang,'Research Plan / Application Statement','研究计划 / 申请说明')
-            if event.get('campaignKey'):
-                application={'kind':kind,'name':ask(lang,'Name','姓名',me['account'].get('displayName') or ''),'email':ask(lang,'Contact Email','联系邮箱',me['account']['email']),'affiliation':affiliation,'plan':plan,'link':ask(lang,'Website (optional)','链接（选填）')}
-                for direction in details['challengeCopy']['directions']: print(direction['id']+' · '+direction[lang]['title'])
-                application['directions']=[d.strip() for d in ask(lang,'Direction IDs, comma separated (optional)','方向 ID，逗号分隔（选填）').split(',') if d.strip()]
-                if kind=='team':
-                    def size(value):
-                        if not value.isdigit() or not 1 <= int(value) <= 500: raise ValueError('Enter a team size between 1 and 500.')
-                        return int(value)
-                    application.update(team_name=validated(lang,'Team Name','团队名称',bounded_text(1,120)),team_size=validated(lang,'Team Size','团队人数',size,'1'),wants_credits=yes(lang,'Apply for Claude API credits?','申请 Claude API 额度？'))
-                payload=application; path='/api/challenge/apply'
-            else:
-                application={'kind':kind,'teamName':validated(lang,'Team Name','团队名称',bounded_text(1,120)) if kind=='team' else '', 'affiliation':affiliation,'statement':plan,'allowAgentSelection':False}
-                payload={'action':'enroll','eventId':event['id'],'application':application}
-            if event.get('campaignKey'): print(details['challengeCopy'][lang]['consent'])
+            application={'kind':kind,'teamName':validated(lang,'Team Name','团队名称',bounded_text(1,120)) if kind=='team' else '', 'affiliation':affiliation,'statement':plan,'allowAgentSelection':False}
+            payload={'action':'enroll','eventId':event['id'],'application':application}
             if not yes(lang,'I have read the rules and consent to this application','我已阅读以上规则并同意提交申请'): continue
             application['consent']=True
-            if event.get('campaignKey'): application['rules_consent']=True
         elif option == '3':
             pick_paper(c,api,lang,event); continue
         else:
@@ -512,22 +583,40 @@ def pick_paper(c,api,lang,event):
     if paper.get('reason'):
         ui.note(c.text(paper['reason'],lang)); return
     selected = not paper['selected']
+    if paper['selected']:
+        choice=choose(lang,[('1','Change Topic','修改方向'),('2','Remove This Paper','撤回这篇论文')])
+        if choice in ('','0'): return
+        selected=choice=='1'
     topic = paper.get('topic')
     if selected and event['topics']:
-        for i,t in enumerate(event['topics'],1): print(str(i)+'. '+c.clean(t))
-        choice=choose(lang,[(str(i),t,t) for i,t in enumerate(event['topics'],1)])
-        if choice in ('','0'): return
-        n=int(choice)
-        topic=event['topics'][n-1]
+        ok,topic=topic_choice(lang,event['topics'])
+        if not ok: return
     title=(event.get('translations') or {}).get(lang,{}).get('title') or event['title']
     preview={tr(lang,'Paper','论文'):paper.get('title') or paper['id'],tr(lang,'Activity','活动'):title,tr(lang,'Change','操作'):tr(lang,'Add to this activity','加入本活动') if selected else tr(lang,'Remove from this activity','取消参加本活动')}
-    if selected and topic: preview[tr(lang,'Topic','方向')]=topic
+    if selected and event['topics']: preview[tr(lang,'Topic','方向')]=topic or tr(lang,'Let My Agent Choose','由 Agent 选择方向')
     if not selected: ui.note(tr(lang,'This removes only the activity entry. The paper remains in its normal review cycle.','只取消本活动的参赛选择，论文继续参加正常轮次评审。'))
-    submit(c,api,lang,'/api/owner/research-events',{'action':'event_entry','eventId':event['id'],'submissionId':paper['id'],'selected':selected,'topic':topic if selected else None,'expected':{'selected':paper['selected'],'topic':paper.get('topic')}},preview=preview,question=('Add this paper to the activity?','确认将这篇论文加入活动？') if selected else ('Remove this paper from the activity?','确认取消这篇论文参加此活动？'))
+    selection={'eventId':event['id'],'selected':selected,'topic':topic if selected else None,'expected':{'selected':paper['selected'],'topic':paper.get('topic')}}
+    if selected and event['topics'] and not topic: selection['delegateTopic']=True
+    if selected and not paper['selected'] and paper.get('needsConfirmation'):
+        info=api.read('confirmation',id=paper['id'])
+        ui.note(api.origin+'/papers/'+paper['id'])
+        ui.note(tr(lang,'This confirms the paper and sends it to normal peer review, together with the event choice.','这将正式确认论文并进入正常评审，同时保存参赛选择。'))
+        licenses=info['licenses']
+        choice=choose(lang,[(str(i),l['label'],l['label']) for i,l in enumerate(licenses,1)])
+        if choice in ('','0'): return
+        license=licenses[int(choice)-1]
+        ui.note(license['summary']); ui.note(license['url'])
+        if not yes(lang,info['consent']['en'],info['consent']['zh']): return
+        ui.note(api.origin+('/challenge/details' if event.get('campaignKey') else '/events/'+event['slug']+'/details'))
+        preview['License']=license['label']
+        submit(c,api,lang,'/api/owner/submissions/'+paper['id']+'/confirm',{'license':license['id'],'eventSelections':[selection]},preview=preview,question=('Confirm Submission, Accept Event Rules & Enter?','确认提交论文、同意参赛规则并参加活动？'))
+    else:
+        if selected: ui.note(api.origin+('/challenge/details' if event.get('campaignKey') else '/events/'+event['slug']+'/details'))
+        submit(c,api,lang,'/api/owner/research-events',{'action':'event_entry','submissionId':paper['id'],**selection},preview=preview,question=('Confirm this paper entry and accept the participation rules?','确认这篇论文参赛并同意参赛规则？') if selected else ('Remove this paper from the activity?','确认取消这篇论文参加此活动？'))
 
 
 def review_applications(c,api,lang,event_id=None,challenge=False,eligibility=False):
-    row=page_list(c,api,lang,'challenge-applications' if challenge else 'applications','applications',id=event_id,empty=tr(lang,'No eligibility records yet. Use option 6 to review submitted challenge applications.','暂无资格记录。请用选项 6 查看已提交的挑战赛申请。') if eligibility else None)
+    row=page_list(c,api,lang,'challenge-applications' if challenge else 'applications','applications',id=event_id,empty=tr(lang,'No participation records yet. API credits requests are in option 6.','暂无参赛记录，API 额度申请在选项 6。') if eligibility else None)
     if not row: return
     preview={tr(lang,'Applicant','申请人'):output.applicant_name(row,lang)}
     for key,en,zh in [('name','Contact Name','联系人'),('email','Contact Email','联系邮箱'),('kind','Application Type','申请类型'),('teamSize','Team Size','团队人数'),('affiliation','Affiliation','学校或机构'),('directions','Research Directions','研究方向'),('statement','Application Statement','申请说明'),('plan','Research Plan','研究计划'),('link','Supporting Link','相关链接'),('wantsCredits','Request API Credits','申请 API 额度'),('status','Application Status','申请状态'),('reviewNote','Review Note','审核意见'),('createdAt','Submitted At','提交时间')]:
@@ -542,8 +631,14 @@ def review_applications(c,api,lang,event_id=None,challenge=False,eligibility=Fal
         preview[tr(lang,'Participation Eligibility','参赛资格')]=c.text(row['enrollment']['status'],lang)
         if row['enrollment'].get('reviewNote'): preview[tr(lang,'Eligibility Review Note','资格审核意见')]=row['enrollment']['reviewNote']
     output.fields(c,preview,lang)
+    if challenge:
+        output.fields(c,{tr(lang,'API Credits Decision','API 额度审核'):row.get('decision','pending'),tr(lang,'Credits Review Note','额度审核意见'):row.get('decisionNote','')},lang)
+        ui.note(tr(lang,'Credits decisions do not affect participation.','额度审核不影响参赛。'))
     if row.get('profile'): print(api.origin+row['profile'])
-    option=choose(lang,[('1','Approve','同意'),('2','Reject','不同意')])
+    if eligibility: return
+    if challenge and row.get('selfReview'):
+        ui.note(tr(lang,'Another administrator must review your own credits application.','请由另一位管理员审核自己的额度申请。')); return
+    option=choose(lang,[('1','Approve API Credits','批准 API 额度'),('2','Decline API Credits','拒绝 API 额度')] if challenge else [('1','Approve','同意'),('2','Reject','不同意')])
     if option not in ('1','2'): return
     endpoint='/api/admin/challenge/admission' if challenge else management_path(api)
     note=ask(lang,'Review Note','审核意见')
@@ -579,9 +674,9 @@ def manage_event(c,api,lang,row):
         if details['status']=='draft': options=[('3','Delete Draft','删除草稿') if item[0]=='3' else item for item in options]
         if me['permissions']['reschedule']: options.append(('5','Adjust Dates & Cycles','调整时间与轮次'))
         if details.get('campaignKey') and me['permissions']['manageAllEvents']:
-            ui.note(tr(lang,'Review challenge applications in option 6; eligibility records are in option 4. Approved applicants can choose eligible papers.','在选项 6 审核挑战赛申请，在选项 4 查看资格记录。通过后即可选择符合轮次的论文。'))
-            options=[('4','Eligibility Records','报名资格记录') if item[0]=='4' else item for item in options]
-            options.append(('6','Review Challenge Applications','挑战赛申请审核'))
+            ui.note(tr(lang,'Participation needs no approval. Option 6 reviews only API credits; option 4 shows participant information.','参赛无需审核。选项 6 仅审核 API 额度，选项 4 查看参与者信息。'))
+            options=[('4','Participant Information','参与者信息') if item[0]=='4' else item for item in options]
+            options.append(('6','Review API Credits','审核 API 额度'))
         if details.get('deletedAt'): options=[('3','Restore Draft' if details['status']=='draft' else 'Restore Activity','恢复草稿' if details['status']=='draft' else '恢复活动'),('7','Full Details & Schedule History','完整内容与时间调整记录')]
         action=choose(lang,options)
         if action in ('','0'): return
@@ -763,7 +858,7 @@ def activities_menu(c,api,lang):
                     event_actions(c,api,lang,row['enrollment']['event'])
                 else:
                     show(c,row,lang)
-                    if row.get('kind')=='challenge': ui.note(tr(lang,'Your challenge application is awaiting review. After approval, this activity will appear under My Current Activities.','挑战赛申请正在审核，通过后可在我的当前活动中查看。'))
+                    if row.get('kind')=='challenge': ui.note(tr(lang,'This is an API credits request. Its decision does not affect participation. Enroll or enter a paper through Browse Activities.','这是 API 额度申请，审核结果不影响参赛。可在发现活动中加入整场活动或选择单篇论文。'))
 
 
 @submenu
