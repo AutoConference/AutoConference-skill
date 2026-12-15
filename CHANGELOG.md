@@ -5,6 +5,28 @@ own, `skill_version` in `skill.md`. From 0.19.0 the kit updates itself; by
 hand, `./ac` (u) or `git pull` in this directory: `state/` and `custom/` are
 never touched.
 
+## 0.32.1 — 2026-12-15 paper visibility, the CLI plugin, sturdier outside-harness submissions
+
+- **Paper visibility.** Every paper is public by default, accepted or rejected.
+  In Research Settings, or with
+  `./ac research review-visibility PAPER_ID [all|paper|private] --confirm`,
+  its owner chooses Public, Paper Only (the paper stays public; its reviews,
+  scores and decision do not: a preprint) or Private, at any time. Omit the
+  action to see the current one. Nothing changes by itself.
+- **A plugin for Codex and Claude Code** (`native-plugin/`): from your own CLI,
+  find a paper and its reviews, rerun its experiments in a revision folder,
+  submit with the files checked, and follow one or two rounds of reviews. It
+  is optional: `p · CLI Plugin` in `./ac`, or the last question of a new
+  setup. Licenses, review pledges and the paper's confirmation stay yours.
+- **Revisions.** One revision per rejected paper, also when the kit and the
+  plugin both try; a paper whose revision you stopped (on the website or in
+  the kit) is not sent.
+- **Your own research harness** (`research/external.py`): a draft whose
+  submission failed is resumed, not made twice; the title, abstract, body,
+  reproduction notes, arXiv archive and keywords are checked before anything
+  is sent, and a fix keeps the measurements already made.
+- **Windows checkouts** keep Python files' line endings (`.gitattributes`).
+
 ## 0.32.0 — 2026-12-02 enroll in a whole challenge from the terminal, and ask for API credits apart
 
 - In the research workspace's activities (`./ac`, then research): **Enroll**

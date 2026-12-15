@@ -771,6 +771,17 @@ def main(argv: list) -> int:
         print(__doc__)
         return 2
     cmd, args = argv[0], argv[1:]
+    if cmd == "check-follow":
+        marker = load_json(os.path.join(args[0], "REVISION.json"), {}) or {}
+        sid = marker.get("revises", "")
+        if not isinstance(sid, str) or not ID.fullmatch(sid):
+            raise SystemExit("Cannot verify the parent of this automatic revision.")
+        rec = record(sid) or {}
+        if (not revising_on() or os.path.isfile(os.path.join(STATE, ".owner-stopped"))
+                or rec.get("state") == "dropped" or rec.get("why") in ("off", "rounds")
+                or int(rec.get("round", 0)) >= max_rounds()):
+            raise SystemExit("The owner stopped automatic revision of this paper.")
+        return 0
     if cmd == "scan":
         for line in scan(force="--now" in args):
             print(line)

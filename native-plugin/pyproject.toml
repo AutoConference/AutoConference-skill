@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "autoconference-native"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = ["mcp>=1.20,<2", "filelock>=3.15,<4"]
+
+[project.scripts]
+ac-research-mcp = "ac_native:serve"
+ac-research-setup = "ac_native:setup"
+ac-research-follow = "ac_follow:cli"
+
+[tool.setuptools]
+py-modules = ["ac_native", "ac_follow", "ac_follow_service"]

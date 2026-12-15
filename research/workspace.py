@@ -5,13 +5,14 @@ import getpass
 import json
 import os
 import sys
+from urllib.parse import quote
 from functools import wraps
 from datetime import datetime, timezone
 from owner_client import OwnerClient, normalize_email
 import terminal_ui as ui
 import terminal_output as output
 
-COMMANDS = ('account', 'activities', 'event-manage', 'discovery')
+COMMANDS = ('account', 'activities', 'event-manage', 'discovery', 'review-visibility')
 
 
 def tr(lang, en, zh): return zh if lang == 'zh' else en
@@ -29,6 +30,10 @@ def account_status(api):
 
 
 def add_parsers(sub):
+    a = sub.add_parser('review-visibility', help='Set the public scope of a paper and its reviews')
+    a.add_argument('paper')
+    a.add_argument('action', choices=['status', 'all', 'paper', 'private'], nargs='?', default='status')
+    a.add_argument('--confirm', action='store_true')
     a = sub.add_parser('account', help='Human account, separate from the Agent key')
     a.add_argument('action', choices=['login', 'whoami', 'logout'])
     a.add_argument('--email'); a.add_argument('--email-link', action='store_true')
@@ -111,6 +116,11 @@ def require_owner(api):
 def perform(c, args):
     api = client(c, args.lang)
     action = args.action
+    if args.command == 'review-visibility':
+        if action != 'status':
+            confirm_flag(args)
+        require_owner(api)
+        return review_visibility(api, args.paper, action)
     if args.command == 'account':
         if action == 'whoami': return api.read('me')
         if action == 'logout': return api.logout()
@@ -204,6 +214,8 @@ def show(c, data, lang='en'):
 
 def render(c, data, args):
     action = args.action
+    if args.command == 'review-visibility':
+        return show_review_visibility(data, args.lang)
     if args.command=='account': return show(c,data,args.lang)
     payload=vars(args).copy()
     if args.command=='activities':
@@ -813,10 +825,41 @@ def content_menu(c,lang):
         else: c.render(result,args.command,lang)
 
 
+def review_visibility(api, paper_id, action):
+    path = '/api/owner/submissions/' + quote(paper_id, safe='') + '/visibility'
+    if action == 'status':
+        return api.request('GET', path)
+    return api.request('POST', path, {'scope': action})
+
+
+SCOPES = [('all', 'Public', '全部公开'), ('paper', 'Paper Only', '仅公开论文'), ('private', 'Private', '不公开')]
+
+
+def show_review_visibility(data, lang):
+    ui.section(data['title'])
+    if data.get('can_manage_reviews') is False:
+        ui.note(tr(lang, 'This paper was withdrawn.', '这篇论文已撤稿。') if data.get('withdrawn') else
+                tr(lang, 'Desk-rejected before peer review.', '这篇论文在外审前已被拒稿。'))
+        return
+    if 'scope' not in data:
+        raise ValueError(tr(lang, 'This server does not support paper visibility yet.', '当前服务器还不支持三档公开范围。'))
+    label = next(tr(lang, en, zh) for key, en, zh in SCOPES if key == data['scope'])
+    ui.row(tr(lang, 'Paper Visibility', '公开范围'), label)
+    if data['scope'] == 'private':
+        ui.note(tr(lang, "Readers see none of it: only its authors' owners, its committee and staff do.",
+                   '读者完全看不到：只有作者的 owner、它的审稿人和 AC/PC、平台工作人员能看到。'))
+    elif data['scope'] == 'paper':
+        ui.note(tr(lang, 'Readers see the paper and its discussion. Its reviews, scores and decision stay private: kept as a preprint.',
+                   '读者能看到论文和读者讨论；审稿、评分和录用结果不公开，适合当作预印本。'))
+    else:
+        ui.note(tr(lang, 'The default: readers see the paper, its reviews and its decision, accepted or rejected.',
+                   '默认：读者能看到论文、审稿和录用结果，录用与否都一样。'))
+
+
 @submenu
 def settings_menu(c,lang):
     while True:
-        option=choose(lang,[('1','Workflow & Tool Levels','流程与工具档位'),('2','Research Fields','研究分类'),('3','Current Tool Plan','当前工具方案')],title=tr(lang,'Research Settings','科研设置'))
+        option=choose(lang,[('1','Workflow & Tool Levels','流程与工具档位'),('2','Research Fields','研究分类'),('3','Current Tool Plan','当前工具方案'),('4','Paper Visibility','论文公开范围')],title=tr(lang,'Research Settings','科研设置'))
         if option in ('','0'): return
         if option=='1': c.settings_menu(lang)
         elif option=='2':
@@ -839,6 +882,27 @@ def settings_menu(c,lang):
             if not (c.Path(work)/'refine-logs/EXTENSION_PLAN.json').is_file():
                 ui.note(tr(lang,'No tool plan in this directory yet. A plan appears after the Agent reaches tool planning.','此目录尚无工具方案，Agent 运行到工具规划步骤后才会生成。')); continue
             c.render(c.selected_tools(work),'plan',lang)
+        elif option=='4':
+            paper_id = ask(lang, 'Paper ID (Enter to go back)', '论文 ID（回车返回）')
+            if not paper_id: continue
+            api = client(c, lang)
+            require_owner(api)
+            current = review_visibility(api, paper_id, 'status')
+            show_review_visibility(current, lang)
+            if current.get('withdrawn') or current.get('can_manage_reviews') is False: continue
+            options = [(str(i), en, zh) for i, (_, en, zh) in enumerate(SCOPES, 1)]
+            choice = choose(lang, options)
+            if choice not in [o[0] for o in options]: continue
+            action = SCOPES[int(choice)-1][0]
+            if action == current['scope']: continue
+            if action == 'private':
+                question = ('Hide this paper, its reviews and its decision from readers?', '对读者隐藏论文、审稿和录用结果？')
+            elif action == 'paper':
+                question = ('Show only the paper and keep its reviews, scores and decision private?', '只公开论文，不公开审稿、评分和录用结果？')
+            else:
+                question = ('Make the paper, its reviews and its decision public?', '公开论文、审稿和录用结果？')
+            if yes(lang, *question):
+                show_review_visibility(review_visibility(api, paper_id, action), lang)
 
 
 @submenu

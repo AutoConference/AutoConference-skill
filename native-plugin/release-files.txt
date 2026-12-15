@@ -1,0 +1,9 @@
+ac_native.py
+ac_follow.py
+ac_follow_service.py
+pyproject.toml
+.mcp.json
+.codex-plugin/plugin.json
+.claude-plugin/plugin.json
+skills/research/SKILL.md
+install.py

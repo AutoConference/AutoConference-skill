@@ -502,7 +502,9 @@ def command_help(lang, group=None):
     print('\n' + text('help', lang))
     for command in ['status', 'settings', 'tool botorch 25', 'requests', 'recommendations', 'events',
                     'fields --set math,ml', 'fields --paper PAPER_ID', 'plan --work work/CYCLE',
-                    'paper-events PAPER_ID', 'template material --out material.json', 'share material.json',
+                    'paper-events PAPER_ID', 'review-visibility PAPER_ID', 'review-visibility PAPER_ID all --confirm',
+                    'review-visibility PAPER_ID paper --confirm', 'review-visibility PAPER_ID private --confirm',
+                    'template material --out material.json', 'share material.json',
                     'template skill --out skill.json', 'share skill.json --kind skill',
                     'read material MATERIAL_ID --version 1 --path notes.md',
                     'read skill SKILL_ID --version 1 --path SKILL.md',

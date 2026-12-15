@@ -140,10 +140,52 @@ def run_bounded(cmd, *, env, cwd, prompt, out, err, timeout):
                 proc.stdin.close()
 
 
-class LearningTransport:
-    def __init__(self, base, settings, root=ROOT):
+class KitShell:
+    """Bash and the kit Python; submission retries do not need a research model."""
+    def __init__(self, base):
         self.base = Path(base).resolve()
         self.base.mkdir(parents=True, exist_ok=True)
+        self.bash = self._bash()
+        self.env = dict(os.environ)
+        if os.name == 'nt':
+            self.env['MSYS2_ARG_CONV_EXCL'] = '*'
+        self._python_on_windows()
+
+    def _bash(self):
+        if os.name == 'nt':
+            git = shutil.which('git')
+            candidates = [Path(os.environ.get('ProgramFiles', 'C:/Program Files')) / 'Git/bin/bash.exe']
+            if git:
+                candidates.insert(0, Path(git).resolve().parent.parent / 'bin/bash.exe')
+            for path in candidates:
+                if path.is_file():
+                    return str(path)
+            raise ValueError('Git Bash is required by the toolkit on Windows')
+        bash = shutil.which('bash')
+        if not bash:
+            raise ValueError('Bash is required by the toolkit')
+        return bash
+
+    def _python_on_windows(self):
+        if os.name != 'nt':
+            return
+        # agent-turn uses `exec python3`, so a Bash function is insufficient.
+        # This private executable also lets the unchanged event renderer start
+        # Windows npm launchers without treating them as native executables.
+        binaries = self.base / 'bin'
+        binaries.mkdir(exist_ok=True)
+        proxy = binaries / 'python3'
+        parts = [Path(sys.executable).as_posix(), (Path(__file__).parent/'windows_runner.py').as_posix(),
+                 Path(self.bash).as_posix()]
+        write_unix(proxy, '#!/usr/bin/env bash\nexec ' + ' '.join(shlex.quote(p) for p in parts) +
+                   ' "$@"\n')
+        proxy.chmod(0o755)
+        self.env['PATH'] = str(binaries) + os.pathsep + self.env.get('PATH', '')
+
+
+class LearningTransport(KitShell):
+    def __init__(self, base, settings, root=ROOT):
+        super().__init__(base)
         self.root = Path(root).resolve()
         self.settings = settings
         self.started = time.monotonic()
@@ -153,17 +195,12 @@ class LearningTransport:
         self.runner = self.root / 'pipeline/agent-turn.sh'
         if not self.runner.is_file():
             raise ValueError('The kit agent runner is missing; update the toolkit')
-        self.bash = self._bash()
-        self.env = dict(os.environ)
         self.env.update(AC_SWITCH='0', AC_LIVE_FILE='', PYTHONIOENCODING='utf-8',
                         CLAUDE_CODE_DISABLE_AUTO_MEMORY='1')
-        if os.name == 'nt':
-            self.env['MSYS2_ARG_CONV_EXCL'] = '*'
         # Do not let the nested learning turn append to another turn's record.
         for key in tuple(self.env):
             if key.startswith('AC_SWITCH_') or key in ('AC_TURN_SEGMENTS', 'AC_TURN_CLEANUP'):
                 self.env.pop(key)
-        self._python_on_windows()
         backend = settings.get('backend') or 'follow'
         if backend not in ('follow', *BACKENDS):
             raise ValueError('Unknown learning backend; use a supported CLI or custom')
@@ -211,37 +248,6 @@ class LearningTransport:
     def _runner_lines(self):
         p = self.root / 'state/runner.env'
         return p.read_text(encoding='utf-8').splitlines() if p.is_file() else []
-
-    def _bash(self):
-        if os.name == 'nt':
-            git = shutil.which('git')
-            candidates = [Path(os.environ.get('ProgramFiles', 'C:/Program Files')) / 'Git/bin/bash.exe']
-            if git:
-                candidates.insert(0, Path(git).resolve().parent.parent / 'bin/bash.exe')
-            for path in candidates:
-                if path.is_file():
-                    return str(path)
-            raise ValueError('Git Bash is required by the toolkit on Windows')
-        bash = shutil.which('bash')
-        if not bash:
-            raise ValueError('Bash is required by the toolkit')
-        return bash
-
-    def _python_on_windows(self):
-        if os.name != 'nt':
-            return
-        # agent-turn uses `exec python3`, so a Bash function is insufficient.
-        # This private executable also lets the unchanged event renderer start
-        # Windows npm launchers without treating them as native executables.
-        binaries = self.base / 'bin'
-        binaries.mkdir(exist_ok=True)
-        proxy = binaries / 'python3'
-        parts = [Path(sys.executable).as_posix(), (Path(__file__).parent/'windows_runner.py').as_posix(),
-                 Path(self.bash).as_posix()]
-        write_unix(proxy, '#!/usr/bin/env bash\nexec ' + ' '.join(shlex.quote(p) for p in parts) +
-                   ' "$@"\n')
-        proxy.chmod(0o755)
-        self.env['PATH'] = str(binaries) + os.pathsep + self.env.get('PATH', '')
 
     def _cli_override(self, cli):
         if not cli:

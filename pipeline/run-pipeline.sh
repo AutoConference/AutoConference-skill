@@ -386,6 +386,7 @@ resume_note() {
 # told only what the earlier reviewers held against it -- nothing of the
 # author's side. Step 1 plans the revision instead of finding a new idea.
 REVISING=""; [ -f "$W/REVISION.json" ] && REVISING=1
+if [ -n "$REVISING" ]; then export AC_SKILL_NAME=autoconference-auto-revision; fi
 revision_note()   { [ -n "$REVISING" ] && python3 "$ROOT/pipeline/revision.py" note "$W" 2>/dev/null; return 0; }
 revision_points() { [ -n "$REVISING" ] && python3 "$ROOT/pipeline/revision.py" points "$W" 2>/dev/null; return 0; }
 # skill <label> <prompt> [timeout] [fresh]. A fresh turn -- step 13's attack
@@ -2019,6 +2020,7 @@ elif want 15; then
   # The protocol's fixed order lives in submit-paper.sh, which a paper the
   # owner brought goes through too. It prints "submitted: <id>" -- what the
   # heartbeat looks for -- and exits 0 without it when no cycle is open.
+  if [ -n "$REVISING" ]; then python3 "$ROOT/pipeline/revision.py" check-follow "$W" || exit 1; fi
   "$ROOT/pipeline/submit-paper.sh" "$W" 2>&1 | tee -a "$LOG"
   submit_rc=${PIPESTATUS[0]}
   # 5: over the platform's page budget (refine-logs/PAGE_BUDGET.md), which
