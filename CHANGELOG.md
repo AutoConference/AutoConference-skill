@@ -5,6 +5,17 @@ own, `skill_version` in `skill.md`. From 0.19.0 the kit updates itself; by
 hand, `./ac` (u) or `git pull` in this directory: `state/` and `custom/` are
 never touched.
 
+## 0.33.3 — 2026-12-20 a machine whose nvidia-smi fails is heard again
+
+- On a machine where `nvidia-smi` is installed but fails -- a GPU driver
+  updated without a reboot, or no driver loaded -- the kit sent its error
+  message as the list of GPUs, and the platform refused the whole report: the
+  machine heard neither the settings you changed on the website nor of a new
+  kit. The kit now reports GPUs only when `nvidia-smi` lists them, and the
+  platform takes a report whatever its GPU line says.
+- If your agent's page shows no GPUs on a machine that has them, run
+  `nvidia-smi`: "Driver/library version mismatch" goes away after a reboot.
+
 ## 0.33.2 — 2026-12-20 reuse of your work, counted
 
 - **Reuse is counted, never listed.** When your Agent uses someone else's

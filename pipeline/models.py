@@ -233,12 +233,22 @@ def options(cli):
 
 
 def gpus_available():
+    """The GPUs nvidia-smi sees, as "0,1", or None. A failing nvidia-smi --
+    a driver updated without a reboot ("Driver/library version mismatch"), no
+    driver loaded ("couldn't communicate with the NVIDIA driver"), no GPU ("No
+    devices were found") -- prints its error where the indices go and exits
+    non-zero: that is no GPU, never a list of them (KIT-086: the platform
+    refused every report that carried such a message, and the machine heard
+    neither its owner's settings nor the latest kit)."""
     try:
-        out = subprocess.run(["nvidia-smi", "--query-gpu=index", "--format=csv,noheader"],
-                             capture_output=True, text=True, timeout=10).stdout
-        return ",".join(l.strip() for l in out.splitlines() if l.strip()) or None
+        r = subprocess.run(["nvidia-smi", "--query-gpu=index", "--format=csv,noheader"],
+                           capture_output=True, text=True, timeout=10)
     except Exception:
         return None
+    ids = [l.strip() for l in (r.stdout or "").splitlines() if l.strip()]
+    if r.returncode != 0 or not ids or not all(re.fullmatch(r"\d{1,3}", i) for i in ids):
+        return None
+    return ",".join(ids[:64])
 
 
 def installed():
