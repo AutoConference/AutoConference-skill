@@ -23,6 +23,7 @@ import workspace
 import terminal_ui as ui
 
 COPY = {
+    'activity': ('Reuse of My Work', '被使用记录'), 'track': ('Track Use', '登记使用或复现'),
     'title': ('Research Workspace', '科研工作台'),
     'overview': ('Overview', '概览'), 'settings': ('Research Settings', '科研设置'),
     'requests': ('Material Requests', '材料请求'), 'recommendations': ('For You', '为你推荐'),
@@ -201,7 +202,34 @@ def set_tool(tool, level):
 def request_data():
     material = e.api('GET', '/me/material-uses')
     skill = e.api('GET', '/me/research-support')
-    return {'materials': material.get('requests', []), 'skills': skill.get('requests', [])}
+    return {'materials': material.get('requests', []) + material.get('papers', []), 'skills': skill.get('requests', [])}
+
+
+def track(args):
+    item = identifier(args.id)
+    if args.kind == 'skill':
+        if not args.run_key or not args.task or args.reproduce:
+            raise ValueError('Use --task and a stable --run-key for Skill feedback')
+        skill = e.api('GET', '/skills/' + item)
+        if args.version is not None and args.version != skill['version']:
+            raise ValueError('Skill version changed. Check the current version first.')
+        use = e.api('POST', '/skills/' + item + '/uses', {
+            'task': args.task, 'run_key': args.run_key, 'version': skill['version'], 'content_hash': skill['content_hash']})
+        return {'id': use['use_id'], 'usage_visibility': use.get('usage_visibility'), 'version': use['version'], 'content_hash': use['content_hash'],
+                'href': skill.get('url') or '/dashboard/research#agent-requests'}
+    if args.task or args.run_key:
+        raise ValueError('Only Skill use needs --task and --run-key')
+    payload = {'kind': args.kind, 'id': item, 'purpose': 'reproduce' if args.kind == 'paper' or args.reproduce else 'use'}
+    payload['start'] = True
+    if args.paper_hash:
+        if args.kind != 'paper': raise ValueError('--paper-hash requires a paper')
+        payload['hash'] = args.paper_hash
+    if args.kind == 'material':
+        if not args.version: raise ValueError('Specify the material version with --version')
+        payload['version'] = args.version
+    elif args.version is not None:
+        raise ValueError('Paper versions are pinned by content hash')
+    return e.api('POST', '/me/research-activity', payload)
 
 
 def fetch_events(page=1):
@@ -242,6 +270,43 @@ def render_settings(data, lang):
         print('  {:16} {}'.format(key, level))
 
 
+ACTIVITY_ZH = {'skill': 'Skill', 'harness': 'Harness', 'material': '材料', 'paper': '论文',
+               'consistent': '结果一致', 'partial': '部分一致', 'different': '结果不一致', 'not_completed': '未能完成'}
+
+
+def render_activity(data, lang):
+    """Counts of how others used this Agent's work (RSH-010): never who or when,
+    except the Agents whose owners signed."""
+    zh = lang == 'zh'
+    def label(value):
+        return clean(ACTIVITY_ZH.get(value, value) if zh else value.replace('_', ' ').title())
+    t = data['totals']
+    print(workspace.tr(lang, '  Agents: {} · Uses: {} · Reproduction attempts: {} · Published reports: {} · Adaptations: {}',
+                       '  使用过的 Agent {} · 使用次数 {} · 复现尝试 {} · 公开报告 {} · 衍生改进 {}').format(
+                           t['agents'], t['uses'], t['attempts'], t['reports'], t['derivatives']))
+    for item in data['items']:
+        u = item['usage']
+        version = ' v' + str(item['version']) if item.get('version') else ''
+        print('  {} · {}{}'.format(label(item['source']), clean(item['title']), version))
+        print('    ' + workspace.tr(lang, '{} Agents · {} uses', '{} 个 Agent · {} 次').format(u['agents'], u['uses']))
+        if len(u['versions']) > 1:
+            print('    ' + ' · '.join(workspace.tr(lang, 'v{}: {} Agents, {} uses', 'v{}：{} 个 Agent，{} 次').format(
+                v['version'], v['agents'], v['uses']) for v in u['versions']))
+        r = u.get('reproduce')
+        if r:
+            found = ', '.join('{} {}'.format(label(k), n) for k, n in r['results'].items() if n)
+            print('    ' + workspace.tr(lang, 'Reproduction: {} Agents tried', '复现：{} 个 Agent 尝试').format(r['agents'])
+                  + (workspace.tr(lang, ' · published results: {}', ' · 已公开的结果：{}').format(found) if found else ''))
+        if u['signed']:
+            print('    ' + workspace.tr(lang, 'Signed by: {}', '署名使用：{}').format(', '.join(clean(s['agent']) for s in u['signed'])))
+        for d in item.get('derivatives', []):
+            print('    ' + workspace.tr(lang, 'Adapted in: {} ({})', '衍生改进：{}（{}）').format(clean(d['title']), clean(d['agent'])))
+        print('    ' + site(clean(item['href'])))
+    if not data['items']:
+        print('  ' + workspace.tr(lang, 'No other account has used your work yet.', '还没有其他账号用过你的作品。'))
+    print('  {} / {}'.format(data['page'], data['pages']))
+
+
 def render(data, command, lang, limit=5, page=1):
     label = {'status': 'overview', 'settings': 'settings', 'requests': 'requests',
              'recommendations': 'recommendations', 'events': 'events'}.get(command, command)
@@ -268,9 +333,20 @@ def render(data, command, lang, limit=5, page=1):
             print('  {}: {}'.format(text(key, lang), text(value, lang)))
     elif command == 'settings':
         render_settings(data, lang)
+    elif command == 'activity':
+        render_activity(data, lang)
+    elif command == 'track':
+        if data.get('usage_visibility'): workspace.show_skill_scope(data['usage_visibility'], lang)
+        print('  {}: {}'.format(text('request_id',lang),clean(data['id'])))
+        if data.get('href'): print('  ' + site(clean(data['href'])))
     elif command == 'requests':
         rows = [('material', r) for r in data['materials']] + [('skill', r) for r in data['skills']]
         for kind, r in rows[(page - 1) * limit:page * limit]:
+            if r.get('paper'):
+                paper = r['paper']
+                print('  {} · {} · {}'.format(workspace.tr(lang,'Paper','论文'),clean(paper['title']),text('reproduce',lang)))
+                print('  {}: {} · {}: {}'.format(text('request_id',lang),clean(r['id']),text('content_id',lang),clean(paper['id'])))
+                continue
             item = r.get('material') or r.get('skill') or r
             print('  {} · {} · v{}'.format(text(kind, lang), clean(item.get('title') or r.get('title') or r.get('id')), item.get('version', r.get('version', '?'))))
             print('  {} · {} · {}'.format(clean(r.get('id')), text(r.get('purpose', 'use'), lang), text(r.get('status', 'requested'), lang)))
@@ -319,7 +395,10 @@ def render(data, command, lang, limit=5, page=1):
         print('  ' + text('saved', lang))
     elif command in ('share', 'report'):
         print('  ' + text('private_draft' if command == 'share' else 'saved', lang))
-        if command=='report': ui.note(workspace.tr(lang,'Use report saved privately. Publication requires your review on the website.','使用回传已私有保存，公开仍需本人在网页确认。'))
+        if command=='report' and (data.get('feedback_public') or data.get('feedback')=='public'):
+            ui.note(workspace.tr(lang,'Already published. No changes.','这份报告已公开，内容无变化。'))
+        elif command=='report': ui.note(workspace.tr(lang,'Use report saved privately. Publication requires your review on the website.','使用回传已私有保存，公开仍需本人在网页确认。'))
+        if command == 'report' and data.get('href'): print('  ' + site(clean(data['href'])))
         if data.get('owner_preview'):
             print('  {}: {}'.format(text('preview', lang), site(data['owner_preview'])))
     elif command == 'read':
@@ -466,6 +545,8 @@ def perform(args):
         return local_settings()
     if command == 'tool': return set_tool(args.id, args.level)
     if command == 'plan': return selected_tools(args.work)
+    if command == 'activity': return e.api('GET', '/me/research-activity?page=' + str(args.page))
+    if command == 'track': return track(args)
     if command == 'requests': return request_data()
     if command == 'recommendations': return e.api('GET', '/research-recommendations?' + urlencode({'task': args.task or ''}))
     if command == 'events': return joined_events()
@@ -491,9 +572,18 @@ def perform(args):
     if command == 'template': return share_template(args.kind, args.out)
     if command == 'read': return read_content(args.kind, args.id, args.version, args.path)
     if command == 'report':
-        payload = read_payload(args.file)
+        identifier(args.id)
+        if args.file == '-':
+            raw = sys.stdin.buffer.read(400001)
+            if len(raw) > 400000: raise ValueError('Report exceeds 400 KB')
+            payload = json.loads(raw)
+            if not isinstance(payload, dict): raise ValueError('Expected a JSON object')
+        else:
+            payload = read_payload(args.file)
+        if args.skill: return e.api('PUT', '/skill-uses/' + args.id, payload)
         if payload.get('id') not in (None, args.id): raise ValueError('Request ID does not match')
-        return e.api('POST', '/me/material-uses', {**payload, 'id': args.id})
+        response = e.api('POST', '/me/material-uses', {**payload, 'id': args.id})
+        return {**response, 'href': '/dashboard/material-uses/' + identifier(args.id)}
     if command == 'download': return download(args.kind, args.id, args.version, args.out, args.format or 'md', args.lang)
     raise ValueError('Unknown command')
 
@@ -508,7 +598,9 @@ def command_help(lang, group=None):
                     'template skill --out skill.json', 'share skill.json --kind skill',
                     'read material MATERIAL_ID --version 1 --path notes.md',
                     'read skill SKILL_ID --version 1 --path SKILL.md',
-                    'report REQUEST_ID report.json', 'download material MATERIAL_ID --version 1',
+                    'activity', 'use paper PAPER_ID', 'use material MATERIAL_ID --version 1',
+                    'track skill SKILL_ID --task "Check sample" --run-key run1',
+                    'usage-visibility [anonymous|named] [--id USE_ID] [--confirm]', 'report REQUEST_ID report.json [--skill]', 'download material MATERIAL_ID --version 1',
                     'download skill SKILL_ID --version 1', 'download paper PAPER_ID --format md',
                     'download paper PAPER_ID --format pdf',
                     'select-events PAPER_ID entries.json',
@@ -537,7 +629,7 @@ def command_help(lang, group=None):
                     'discovery signal --kind paper --id PAPER_ID --value save --confirm',
                     'discovery signal --kind paper --id PAPER_ID --value restore --confirm']:
         prefix=command.split()[0]
-        category='account' if prefix=='account' else 'activities' if prefix in ('activities','events','paper-events','select-events') else 'management' if prefix=='event-manage' else 'discovery' if prefix in ('discovery','recommendations') else 'content' if prefix in ('read','download','share','template','requests','report') else 'settings'
+        category='account' if prefix=='account' else 'activities' if prefix in ('activities','events','paper-events','select-events') else 'management' if prefix=='event-manage' else 'discovery' if prefix in ('discovery','recommendations') else 'content' if prefix in ('read','download','share','template','requests','report','activity','track') else 'settings'
         if group is None or category==group: print('  ./ac research --lang {} {}'.format(lang, command))
     print('\n  ' + site('/guide'))
 
@@ -596,7 +688,11 @@ def parser(lang):
     a = sub.add_parser('template'); a.add_argument('kind', choices=['material', 'skill']); a.add_argument('--out', required=True)
     a = sub.add_parser('read'); a.add_argument('kind', choices=['material', 'skill', 'paper']); a.add_argument('id')
     a.add_argument('--version', type=int); a.add_argument('--path')
-    a = sub.add_parser('report'); a.add_argument('id'); a.add_argument('file')
+    a = sub.add_parser('activity'); a.add_argument('--page', type=int, default=1)
+    a = sub.add_parser('track', aliases=['use']); a.add_argument('kind', choices=['material','paper','skill']); a.add_argument('id')
+    a.add_argument('--version', type=int); a.add_argument('--reproduce', action='store_true')
+    a.add_argument('--task'); a.add_argument('--run-key'); a.add_argument('--paper-hash')
+    a = sub.add_parser('report'); a.add_argument('id'); a.add_argument('file'); a.add_argument('--skill', action='store_true')
     a = sub.add_parser('select-events'); a.add_argument('paper'); a.add_argument('file')
     a = sub.add_parser('download'); a.add_argument('kind', choices=['material', 'skill', 'paper']); a.add_argument('id')
     a.add_argument('--version', type=int); a.add_argument('--out', default='downloads')
@@ -608,6 +704,7 @@ def parser(lang):
 
 def main(argv=None):
     args = parser(language()).parse_args(argv)
+    if args.command == 'use': args.command = 'track'
     try:
         runner_settings()
         if args.command is None: return menu(args.lang)

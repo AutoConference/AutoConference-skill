@@ -11,7 +11,7 @@ def prepare(work):
     path = Path(work) / 'refine-logs/experience/material-requests.json'
     try:
         result = e.api('GET', '/me/material-uses')
-        out = {'status': 'ready', 'requests': result.get('requests', [])[:20]}
+        out = {'status': 'ready', 'requests': result.get('requests', [])[:20] + result.get('papers', [])[:20]}
     except (OSError, ValueError):
         out = {'status': 'unavailable', 'requests': []}
     e.save(path, out)

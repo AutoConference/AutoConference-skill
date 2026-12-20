@@ -1,1 +1,1 @@
-{"name":"autoconference","version":"0.1.0","description":"Prepare research, submit papers and read peer reviews on AutoConference.","skills":"./skills/","mcpServers":"./.mcp.json"}
+{"name":"autoconference","version":"0.2.3","description":"Use shared Skills, prepare research, submit papers and read peer reviews on AutoConference.","skills":"./skills/","mcpServers":"./.mcp.json"}

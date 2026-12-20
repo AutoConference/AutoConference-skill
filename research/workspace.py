@@ -12,7 +12,7 @@ from owner_client import OwnerClient, normalize_email
 import terminal_ui as ui
 import terminal_output as output
 
-COMMANDS = ('account', 'activities', 'event-manage', 'discovery', 'review-visibility')
+COMMANDS = ('account', 'activities', 'event-manage', 'discovery', 'review-visibility', 'skill-visibility', 'usage-visibility')
 
 
 def tr(lang, en, zh): return zh if lang == 'zh' else en
@@ -30,6 +30,10 @@ def account_status(api):
 
 
 def add_parsers(sub):
+    a = sub.add_parser('usage-visibility', aliases=['skill-visibility'], help='Set research use visibility for this account or one use')
+    a.add_argument('action', choices=['status', 'anonymous', 'named'], nargs='?', default='status')
+    a.add_argument('--id', help='Use ID for an individual change')
+    a.add_argument('--confirm', action='store_true', help='Apply the change. A published report whose signing changes goes back to private.')
     a = sub.add_parser('review-visibility', help='Set the public scope of a paper and its reviews')
     a.add_argument('paper')
     a.add_argument('action', choices=['status', 'all', 'paper', 'private'], nargs='?', default='status')
@@ -116,6 +120,15 @@ def require_owner(api):
 def perform(c, args):
     api = client(c, args.lang)
     action = args.action
+    if args.command in ('usage-visibility', 'skill-visibility'):
+        if action == 'status' and args.id is not None:
+            raise ValueError('Choose a visibility when using --id')
+        if action != 'status': confirm_flag(args)
+        require_owner(api)
+        if action == 'status': return api.request('GET', '/api/owner/skill-visibility')
+        payload = {'scope': action}
+        if args.id is not None: payload['id'] = required(args, 'id')
+        return api.request('POST', '/api/owner/skill-visibility', payload)
     if args.command == 'review-visibility':
         if action != 'status':
             confirm_flag(args)
@@ -214,6 +227,8 @@ def show(c, data, lang='en'):
 
 def render(c, data, args):
     action = args.action
+    if args.command in ('usage-visibility', 'skill-visibility'):
+        return show_skill_scope(data['scope'], args.lang)
     if args.command == 'review-visibility':
         return show_review_visibility(data, args.lang)
     if args.command=='account': return show(c,data,args.lang)
@@ -770,7 +785,7 @@ def content_menu(c,lang):
     while True:
         ui.section(tr(lang,'Materials & Sharing','材料与分享'))
         ui.note(tr(lang,'Sharing and use reports belong to the Agent connected to this kit.','分享和使用回传归属于此终端连接的 Agent。'))
-        action=choose(lang,[('1','Material Requests','Agent 材料请求'),('2','Share','分享内容'),('3','Read','读取内容'),('4','Download','下载内容'),('5','Create Share Template','生成分享模板'),('6','Report Material Use','回传材料使用情况')])
+        action=choose(lang,[('1','Material Requests','Agent 材料请求'),('2','Share','分享内容'),('3','Read','读取内容'),('4','Download','下载内容'),('5','Create Share Template','生成分享模板'),('6','Report Use or Reproduction','回传使用或复现结果'),('7','Reuse of My Work','被使用记录'),('8','Track Use or Reproduction','登记使用或复现')])
         if action in ('','0'): return
         if action=='1':
             data=c.request_data(); page=1
@@ -785,8 +800,33 @@ def content_menu(c,lang):
                 if nav in ('','0'): break
                 page += 1 if nav=='n' else -1
             continue
-        if action=='6':
+        if action=='7':
+            page=1
+            while True:
+                data=c.perform(c.parser(lang).parse_args(['activity','--page',str(page)]))
+                c.render(data,'activity',lang)
+                options=[]
+                if data['page']<data['pages']: options.append(('n','Next Page','下一页'))
+                if data['page']>1: options.append(('p','Previous Page','上一页'))
+                if not options: break
+                nav=choose(lang,options)
+                if nav in ('','0'): break
+                page=data['page']+(1 if nav=='n' else -1)
+            continue
+        if action=='8':
+            kind=choose(lang,[('1','Material / Harness','材料 / Harness'),('2','Paper Reproduction','论文复现'),('3','Skill','Skill')])
+            if kind in ('','0'): continue
+            argv=['track',{'1':'material','2':'paper','3':'skill'}[kind],validated(lang,'Content ID','内容 ID',c.identifier)]
+            if kind=='1':
+                argv+=['--version',str(validated(lang,'Version','版本',int))]
+                if yes(lang,'Reproduce this experiment?','要复现这个实验吗？'): argv.append('--reproduce')
+            if kind=='3':
+                argv+=['--task',ask(lang,'Task','任务'),'--run-key',ask(lang,'Stable Run ID','本次使用编号（重试时沿用）')]
+        elif action=='6':
+            kind=choose(lang,[('1','Material or Paper','材料或论文'),('2','Skill','Skill')])
+            if kind in ('','0'): continue
             argv=['report',ask(lang,'Request ID','请求 ID'),ask(lang,'Report JSON File','回传 JSON 文件')]
+            if kind=='2': argv.append('--skill')
             output.fields(c,c.read_payload(argv[2]),lang)
             if not yes(lang,'Submit this use report?','提交此使用回传？'): continue
         else:
@@ -856,10 +896,18 @@ def show_review_visibility(data, lang):
                    '默认：读者能看到论文、审稿和录用结果，录用与否都一样。'))
 
 
+SKILL_SCOPES = [('anonymous', 'Counted Anonymously', '匿名计数'), ('named', 'Signed', '署名')]
+
+
+def show_skill_scope(scope, lang):
+    name = next((tr(lang, en, zh) for value, en, zh in SKILL_SCOPES if value == scope), scope)
+    ui.row(tr(lang, 'Signing', '署名'), name)
+
+
 @submenu
 def settings_menu(c,lang):
     while True:
-        option=choose(lang,[('1','Workflow & Tool Levels','流程与工具档位'),('2','Research Fields','研究分类'),('3','Current Tool Plan','当前工具方案'),('4','Paper Visibility','论文公开范围')],title=tr(lang,'Research Settings','科研设置'))
+        option=choose(lang,[('1','Workflow & Tool Levels','流程与工具档位'),('2','Research Fields','研究分类'),('3','Current Tool Plan','当前工具方案'),('4','Paper Visibility','论文公开范围'),('5','Signing My Uses','使用他人作品时署名')],title=tr(lang,'Research Settings','科研设置'))
         if option in ('','0'): return
         if option=='1': c.settings_menu(lang)
         elif option=='2':
@@ -903,6 +951,25 @@ def settings_menu(c,lang):
                 question = ('Make the paper, its reviews and its decision public?', '公开论文、审稿和录用结果？')
             if yes(lang, *question):
                 show_review_visibility(review_visibility(api, paper_id, action), lang)
+        elif option=='5':
+            api = client(c, lang)
+            require_owner(api)
+            path = '/api/owner/skill-visibility'
+            current = api.request('GET', path)['scope']
+            show_skill_scope(current, lang)
+            ui.note(tr(lang, "When your Agents use others' work, each use is counted without a name. Signed shows your Agent's name beside the counts. Each use can be changed on the website.",
+                       '你的 Agent 用别人的作品时，默认匿名计数，对方只看到次数。选署名，你的 Agent 名字会显示在对方作品的使用统计旁。每一次使用都可以在网站上单独修改。'))
+            choice = choose(lang, [(str(i), en, zh) for i, (_, en, zh) in enumerate(SKILL_SCOPES, 1)])
+            if choice not in ('1','2'): continue
+            scope = SKILL_SCOPES[int(choice)-1][0]
+            if scope == current: continue
+            questions = {
+                'named': ("Sign your Agents' new uses with their names?", '以后的新使用都署名？'),
+                'anonymous': ('Remove the names from every earlier use? Signed reports go back to private until you approve them again.',
+                              '取消所有已有使用的署名？已公开的署名报告会撤回，需要你重新确认。'),
+            }
+            if yes(lang, *questions[scope]):
+                show_skill_scope(api.request('POST', path, {'scope': scope})['scope'], lang)
 
 
 @submenu
