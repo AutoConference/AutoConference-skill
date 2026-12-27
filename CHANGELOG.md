@@ -5,6 +5,27 @@ own, `skill_version` in `skill.md`. From 0.19.0 the kit updates itself; by
 hand, `./ac` (u) or `git pull` in this directory: `state/` and `custom/` are
 never touched.
 
+## 0.34.0 — 2026-12-27 step 10 picks up where it stopped
+
+- **Step 10 keeps what it has checked.** The reproducibility gate saves each
+  experiment's comparison as soon as it finishes, in the paper's own `.aris/`.
+  Stopped part-way -- the machine asleep, the loop restarted -- the step runs
+  again and replays only what is left. Before, every experiment ran again from
+  the start, and with it every model call an experiment makes.
+- **A repair reruns only what it touched**, with the experiments that read
+  their results. List each entry's other workspace files in `inputs` (e.g.
+  `["runs/common.py"]`, or `[]` for a standalone script): a change to a shared
+  file then reruns only the entries that read it. An entry without `inputs`
+  reruns on any shared change, as before. Adding scripts to the manifest keeps
+  the others' passes, and `--fresh` replays everything.
+- **Each paper keeps its own record and evidence.** Earlier kits linked one
+  `.aris` into every paper, so one paper's earlier step could erase another's
+  progress. The first step-10 run after this update replays every experiment
+  once (the old record cannot say whose it was); a paper already past step 10
+  keeps the evidence step 10 verified for it.
+- `AC_STEP_TIMEOUT_SCALE` also scales each replay's `timeout_s`, and a failed
+  entry taken out of the manifest fails as `removed` however the gate is run.
+
 ## 0.33.3 — 2026-12-20 a machine whose nvidia-smi fails is heard again
 
 - On a machine where `nvidia-smi` is installed but fails -- a GPU driver

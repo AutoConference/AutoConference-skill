@@ -78,6 +78,7 @@ FEEDBACK_CHARS = 80_000
 # progress and marks, its submission (kept apart, as the earlier version), and
 # the experiments run for its reviewers (kept apart too, to build on).
 SKIP = {
+    ".aris",  # A revision has its own evidence and replay checkpoints.
     "SUBMITTED", "SUBMISSION_ID", "pipeline.pid", "pipeline.next", "pipeline.out", "pipeline.log",
     "PIPELINE_STOPPED", "QUOTA_WAIT", "ASYNC", ".paper-ready", ".evidence.sha", ".step-prompts",
     ".no-go-count", ".untraceable-count", ".shape-count", ".page-count", ".kit-fault-resumed",

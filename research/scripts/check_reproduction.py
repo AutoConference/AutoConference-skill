@@ -16,6 +16,7 @@ Convention -- work/<cycle>/runs/manifest.json:
           "script": "bench_collapse.py",
           "output": "results/collapse.json",
           "args": ["--seeds", "3"],
+          "inputs": ["runs/common.py"],
           "exact":     ["accuracy", "n_solved", "collapse_point"],
           "tolerant":  {"loss": 0.01},
           "timing":    ["wall_s", "tok_per_s"],
@@ -66,14 +67,13 @@ note showed timing drifts; the two crashes that stopped the paper were above
 them). --summary reads the last report and says it for a person or a turn
 (exit 0 = the agent can repair it, 1 = a finding, 2 = no report).
 
---retry-failed, after a repair: only what failed runs again, with what reads
-it, and the rest keeps its verdict -- unless anything else it ran with
-changed (another file of the workspace, an entry's script or recorded
-output, the manifest's env or python), when every entry runs again. The
-fingerprints are in .aris/repro-state.json, which running any earlier step
-removes, so a gate run after the experiments changed is always a full one.
-An entry that failed and was then taken out of the manifest fails as
-`removed`: an experiment that does not reproduce is not dropped to pass.
+Step 10 uses --retry-failed. It checkpoints each comparison under the
+paper's own .aris/ and reuses unchanged passes after a repair or interruption.
+A plain invocation starts fresh unless a run was interrupted. --fresh always
+starts over. An entry can restrict its clean copy to its own script and a
+complete list of workspace-relative "inputs". Without that list a change
+to an unknown shared input conservatively invalidates the replay. Failed
+entries cannot be dropped to pass.
 
 The paper's printed numbers (submission.json, when there is one; always with
 --claims-only) must each trace to a result: by rounding, to a result number of
@@ -89,7 +89,6 @@ checker could not run) -- for a person, not a rewrite.
 from __future__ import annotations
 
 import argparse
-import datetime
 import hashlib
 import json
 import math
@@ -103,6 +102,7 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import repro_state as checkpoint  # noqa: E402
 import verdict as aris_audit  # noqa: E402
 
 NUM = (int, float)
@@ -402,11 +402,7 @@ def load_state(work: str) -> dict:
 def save_state(work: str, section: str, value) -> None:
     st = load_state(work)
     st[section] = value
-    os.makedirs(os.path.join(work, ".aris"), exist_ok=True)
-    tmp = os.path.join(work, EVIDENCE_STATE + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(st, f, indent=1, sort_keys=True)
-    os.replace(tmp, os.path.join(work, EVIDENCE_STATE))
+    checkpoint.atomic_json(os.path.join(work, EVIDENCE_STATE), st)
 
 
 def aggregation_of(man: dict):
@@ -1370,7 +1366,7 @@ def unordered(entry: dict, i: int, exps: list, deps: list, sources: dict, made_p
                      f"file only when it is there should stop when it is not.")}
 
 
-def copy_workspace(work: str, tmp: str, include: frozenset = frozenset()) -> list:
+def copy_workspace(work: str, tmp: str, include: frozenset = frozenset(), inputs=None) -> list:
     """The workspace copied into `tmp` for a re-run, as SKIP and skipped_dir
     say. Returns the large files under runs/ it left out (workspace-relative):
     `include` names those to copy anyway."""
@@ -1383,6 +1379,8 @@ def copy_workspace(work: str, tmp: str, include: frozenset = frozenset()) -> lis
         os.makedirs(dst, exist_ok=True)
         in_runs = os.path.abspath(dirpath).startswith(os.path.abspath(runs_dir))
         for fn in filenames:
+            if inputs is not None and os.path.normpath(os.path.join(rel, fn)) not in inputs:
+                continue
             if fn.endswith(".json.tmp") or fn.endswith(".pyc"):
                 continue
             # A large file under runs/ is mostly per-instance data no re-run
@@ -1469,6 +1467,15 @@ def script_path(runs: str, script: str) -> str:
     return next((c for c in cand if os.path.exists(c)), cand[0])
 
 
+def replay_timeout(exp):
+    """Match the explicit scaling factor the pipeline uses for agent turns."""
+    try:
+        scale = max(1, int(os.environ.get("AC_STEP_TIMEOUT_SCALE", "1")))
+    except ValueError:
+        scale = 1
+    return exp.get("timeout_s", 3600) * scale
+
+
 def run_one(runs: str, exp: dict, env: dict, python_cmd: list, feeds: list | None = None,
             keep: str | None = None, outputs: dict | None = None,
             after: set | None = None, sources: dict | None = None) -> tuple:
@@ -1479,6 +1486,7 @@ def run_one(runs: str, exp: dict, env: dict, python_cmd: list, feeds: list | Non
     wrote -- for the entries that read it. Returns (the report's entry, the
     kept folder or None)."""
     script = exp["script"]
+    timeout = replay_timeout(exp)
     out_rel = exp["output"]
     base = {"script": script, "output": out_rel}
     recorded_path = os.path.join(runs, out_rel)
@@ -1514,7 +1522,7 @@ def run_one(runs: str, exp: dict, env: dict, python_cmd: list, feeds: list | Non
         what it made, the large files the copy left out)."""
         tmp = tempfile.mkdtemp(prefix="reprogate-")
         tmps.append(tmp)
-        left_out = copy_workspace(work, tmp, include)
+        left_out = copy_workspace(work, tmp, include, input_paths(work, runs, exp))
         # the output must be produced by the re-run, not inherited from it
         stale = os.path.join(tmp, "runs", out_rel)
         if os.path.exists(stale):
@@ -1538,7 +1546,7 @@ def run_one(runs: str, exp: dict, env: dict, python_cmd: list, feeds: list | Non
         proc = subprocess.run(cmd, cwd=os.path.dirname(script_abs) or tmp,
                               env=dict(os.environ, **env),
                               capture_output=True, text=True,
-                              timeout=exp.get("timeout_s", 3600))
+                              timeout=timeout)
         dt = time.time() - t0
         after_run = snapshot(tmp)
         made = sorted((rel for rel, st in after_run.items() if before.get(rel) != st), key=natural)
@@ -1576,12 +1584,12 @@ def run_one(runs: str, exp: dict, env: dict, python_cmd: list, feeds: list | Non
         with open(fresh_path, encoding="utf-8") as f:
             fresh = json.load(f)
         if keep:
-            kept = os.path.join(keep, hashlib.sha256(f"{script}\0{out_rel}".encode()).hexdigest()[:16])
+            kept = tempfile.mkdtemp(prefix="feed-", dir=keep)
             for rel in made:
                 place(os.path.join(tmp, rel), os.path.join(kept, rel), link=True)
     except subprocess.TimeoutExpired:
         return {**base, "verdict": "FAIL", "failure": "timeout",
-                "why": f"timed out after {exp.get('timeout_s', 3600)}s",
+                "why": f"timed out after {timeout}s",
                 "hint": ("a larger timeout_s in its manifest entry if the experiment simply takes that long "
                          "here; never a smaller experiment.")}, None
     except ValueError as e:
@@ -1679,6 +1687,7 @@ def contained(p: str) -> bool:
 
 
 def check_entries(exps: list) -> None:
+    seen = set()
     for i, e in enumerate(exps):
         if not isinstance(e, dict) or not isinstance(e.get("script"), str) or not e["script"] \
                 or not isinstance(e.get("output"), str) or not e["output"]:
@@ -1688,6 +1697,16 @@ def check_entries(exps: list) -> None:
         if not contained(e["output"]) or not contained(e["script"]):
             raise ManifestError(f"{e['script']}: \"script\" and \"output\" are paths inside the workspace, the "
                                 f"output relative to runs/ -- not absolute, and with no \"..\".")
+        identity = e["script"], e["output"]
+        if identity in seen:
+            raise ManifestError(f"{e['script']}: duplicate replay entry for {e['output']}.")
+        seen.add(identity)
+        if "inputs" in e and (not isinstance(e["inputs"], list) or
+                              not all(isinstance(v, str) and contained(v) for v in e["inputs"])):
+            raise ManifestError(f"{e['script']}: inputs must list files relative to the workspace.")
+        timeout = e.get("timeout_s", 3600)
+        if type(timeout) not in NUM or not math.isfinite(timeout) or timeout <= 0:
+            raise ManifestError(f"{e['script']}: timeout_s must be a positive number.")
         a = after_of(e)
         if not isinstance(a, list) or not all(isinstance(x, str) and x for x in a):
             raise ManifestError(f"{e['script']}: \"after\" is a list of the entries whose output it reads, "
@@ -1778,7 +1797,6 @@ def interpreter(man: dict, work: str) -> list:
 
 
 # What a retry compares, kept beside ARIS's own state (.aris/ is never copied).
-STATE = os.path.join(".aris", "repro-state.json")
 MANIFEST_NAMES = ("REPLAY_MANIFEST.json", "replay_manifest.json", "manifest.json", "MANIFEST.json")
 # Written at the workspace's top by the gates and the loop between two runs of
 # the gate, never read by an experiment: the audits' verdict files, notes, and
@@ -1801,21 +1819,25 @@ def file_sha(path: str) -> str:
     return h.hexdigest()
 
 
-def entry_fingerprint(runs: str, exp: dict) -> str:
-    """An entry as the manifest states it, its script and its recorded output."""
-    h = hashlib.sha256(json.dumps(exp, sort_keys=True).encode())
-    h.update(file_sha(script_path(runs, exp["script"])).encode())
-    h.update(file_sha(os.path.join(runs, exp["output"])).encode())
-    return h.hexdigest()
+def input_paths(work: str, runs: str, exp: dict):
+    """A declared input set is enforced by the clean copy, not just trusted."""
+    if "inputs" not in exp:
+        return None
+    script = os.path.relpath(script_path(runs, exp["script"]), work)
+    return {script, *(os.path.normpath(p) for p in exp["inputs"])}
 
 
-# What shared_fingerprint counts, as of 0.26.1: hidden folders no longer. A
-# state written before says nothing comparable (shared_v).
-SHARED_V = 2
+def entry_fingerprint(work: str, runs: str, exp: dict, deps: list) -> str:
+    # The time limit affects failures, never what a completed comparison proved.
+    spec = {k: v for k, v in exp.items() if k != "timeout_s"}
+    paths = input_paths(work, runs, exp) or {os.path.relpath(script_path(runs, exp["script"]), work)}
+    files = {p: file_sha(os.path.join(work, p)) for p in paths}
+    recorded = file_sha(os.path.join(runs, exp["output"]))
+    return hashlib.sha256(json.dumps([spec, files, recorded, deps], sort_keys=True).encode()).hexdigest()
 
 
-def shared_files(work: str, own_scripts: set):
-    """(relative path, absolute path) of every file shared_fingerprint counts."""
+def shared_files(work: str):
+    """(relative path, absolute path) of every potential shared input."""
     for dirpath, dirnames, filenames in os.walk(work):
         top = os.path.abspath(dirpath) == os.path.abspath(work)
         # Nor a hidden folder: tool state -- a job wrapper's scripts and logs
@@ -1836,104 +1858,80 @@ def shared_files(work: str, own_scripts: set):
             if rel_dir == "runs" and (fn in GATE_OUTPUTS or fn in MANIFEST_NAMES):
                 continue
             p = os.path.join(dirpath, fn)
-            if os.path.abspath(p) in own_scripts:
-                continue
-            yield os.path.join(rel_dir, fn), p
+            yield os.path.normpath(os.path.join(rel_dir, fn)), p
 
 
-def shared_fingerprint(work: str, own_scripts: set) -> str:
-    """Every other file the clean copy carries, so a repair that changed one --
-    a module two scripts import, a cache -- runs every entry again."""
-    h = hashlib.sha256()
-    for rel, p in shared_files(work, own_scripts):
-        h.update(rel.encode() + b"\0" + file_sha(p).encode() + b"\n")
-    return h.hexdigest()
+def fingerprints(work, runs, man, exps, deps, python_cmd):
+    # File identity is independent of membership in the manifest. A script
+    # added to the list may already have been in every previous clean copy.
+    files = {rel: file_sha(path) for rel, path in shared_files(work)}
+    entries = []
+    for i, e in enumerate(exps):
+        parents = [(exps[j]["script"], exps[j]["output"]) for j in sorted(deps[i])]
+        entries.append(dict(script=e["script"], output=e["output"],
+                            path=os.path.relpath(script_path(runs, e["script"]), work),
+                            fingerprint=entry_fingerprint(work, runs, e, parents)))
+    # The environment can carry secrets. Only its digest belongs in a checkpoint.
+    settings = [man.get("env", {}), man.get("python"), python_cmd, platform.machine()]
+    return dict(entries=entries, files=files,
+                settings=hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest())
 
 
-def changed_since(work: str, own_scripts: set, when: str) -> bool:
-    """Whether any file shared_fingerprint counts was written after `when`
-    (the earlier run's generated_at): how a state from before SHARED_V is
-    compared, once -- its hash counted hidden folders, which no longer count.
-    Unreadable or missing, it says changed."""
-    try:
-        t = datetime.datetime.strptime(when, "%Y-%m-%dT%H:%M:%S%z").timestamp()
-    except (TypeError, ValueError):
-        return True
-    for _rel, p in shared_files(work, own_scripts):
-        try:
-            if os.path.getmtime(p) > t:
-                return True
-        except OSError:
-            return True
-    return False
-
-
-def manifest_fingerprint(man: dict) -> str:
-    return hashlib.sha256(json.dumps({"env": man.get("env", {}), "python": man.get("python")},
-                                     sort_keys=True).encode()).hexdigest()
-
-
-def fingerprints(work: str, runs: str, man: dict, exps: list) -> dict:
-    own = {os.path.abspath(script_path(runs, e["script"])) for e in exps}
-    return {"manifest": manifest_fingerprint(man), "shared": shared_fingerprint(work, own), "shared_v": SHARED_V,
-            "entries": [{"script": e["script"], "output": e["output"], "fingerprint": entry_fingerprint(runs, e)}
-                        for e in exps]}
-
-
-def plan_retry(work: str, runs: str, man: dict, exps: list, deps: list, now: dict) -> tuple:
-    """After a failed run: ((indices to run again, the earlier report's
-    entries to keep by index, when that report was made) -- or None, every
-    entry running --, the failed entries since taken out of the manifest, and
-    why every entry runs)."""
-    try:
-        with open(os.path.join(runs, "REPRO_GATE.json"), encoding="utf-8") as f:
-            prior = json.load(f)
-        with open(os.path.join(work, STATE), encoding="utf-8") as f:
-            state = json.load(f)
-    except (OSError, ValueError):
-        return None, [], "there is no earlier run to go on from"
-    if prior.get("verdict") != "FAIL" or prior.get("mode") not in ("full", "retry"):
-        return None, [], "the last run did not fail"
-    prior_by = {(e.get("script"), e.get("output")): e for e in prior.get("experiments") or []
-                if e.get("script") not in ("(paper)", "(manifest)")}
-    # Taken out, whatever else changed: an entry that failed is gone when
-    # neither its script nor its output is any entry's now (a corrected output
-    # path, or a renamed script, keeps it).
+def carry_pending(prior, exps, now):
+    """Keep a failure through interruptions while its repair is being tested,
+    and through a run that starts over (--fresh, or a plain one): neither a
+    later edit nor a fresh start can drop it silently. Returns the failed
+    entries since taken out of the manifest -- a corrected output path, or a
+    renamed script, keeps one. Running an earlier step clears the record."""
+    pending = prior.get("pending", [])
+    now["pending"] = pending.copy()
     scripts, outs = {e["script"] for e in exps}, {e["output"] for e in exps}
-    removed = [e for (sc, ou), e in prior_by.items()
-               if e.get("verdict") != "PASS" and sc not in scripts and ou not in outs]
-    if state.get("manifest") != now["manifest"]:
+    return [e for e in pending if e["script"] not in scripts and e["output"] not in outs]
+
+
+def plan_retry(work, exps, deps, prior, now):
+    """Keep matches from a single self-contained checkpoint. Propagate a
+    change to readers. Only regenerate a producer if its feed is unavailable."""
+    before = prior.get("entries", [])
+    removed = carry_pending(prior, exps, now)
+    if not prior or not isinstance(prior.get("files"), dict):
+        return None, removed, "there is no earlier run to go on from"
+    if prior.get("settings") != now["settings"]:
         return None, removed, "the manifest's env or python changed"
-    if state.get("shared") != now["shared"]:
-        # A state from before SHARED_V hashed hidden folders too: what it
-        # counts is compared by time instead, once.
-        own = {os.path.abspath(script_path(runs, e["script"])) for e in exps}
-        if state.get("shared_v") == SHARED_V or changed_since(work, own, state.get("generated_at") or ""):
-            return None, removed, "files besides the entries' own scripts changed"
-    before = {(s.get("script"), s.get("output")): s.get("fingerprint") for s in state.get("entries") or []}
-    rerun, keep = set(), {}
-    for i, (e, fp) in enumerate(zip(exps, now["entries"])):
-        key = (e["script"], e["output"])
-        p = prior_by.get(key)
-        if p and p.get("verdict") == "PASS" and before.get(key) == fp["fingerprint"]:
-            keep[i] = p
-        else:
-            rerun.add(i)
-    # What reads an entry that runs again runs again; what it reads runs too.
-    grew = True
-    while grew:
-        grew = False
-        for i in list(keep):
-            if deps[i] & rerun or closure(deps[i], deps) & rerun:
-                rerun.add(i)
-                del keep[i]
-                grew = True
-        need = closure(rerun, deps)
-        for i in need - rerun:
-            rerun.add(i)
-            keep.pop(i, None)
-            grew = True
-    return (rerun, keep, prior.get("generated_at", "the earlier run")), removed, ""
+    old, new = prior["files"], now["files"]
+    # A former shared file that is merely declared now still has the same
+    # bytes. A genuinely new script and an existing entry's edits are local.
+    own = {e.get("path") for e in before}
+    own.update(e["path"] for e in now["entries"] if e["path"] not in old)
+    shared = any(old.get(k) != new.get(k) for k in (old.keys() | new.keys()) - own)
+    if shared and all("inputs" not in e for e in exps):
+        return None, removed, "files besides the entries' own scripts changed"
+    by_key = {(r["script"], r["output"]): r for r in before}
+    keep, made = {}, {}
+    for i, r in enumerate(now["entries"]):
+        old_entry = by_key.get((r["script"], r["output"]), {})
+        passed = old_entry.get("result", {})
+        if (passed.get("verdict") == "PASS" and passed.get("script") == r["script"]
+                and passed.get("output") == r["output"] and old_entry.get("fingerprint") == r["fingerprint"]
+                and (not shared or "inputs" in exps[i])):
+            keep[i] = old_entry
+    wanted = set(range(len(exps))) - keep.keys()
+    while True:
+        readers = {i for i in keep if deps[i] & wanted}
+        needed = closure(wanted, deps) - wanted - made.keys()
+        for j in needed:
+            path = checkpoint.feed(work, keep[j])
+            if path:
+                made[j] = path
+            else:
+                readers.add(j)
+        if not readers:
+            break
+        for i in readers:
+            keep.pop(i)
+            made.pop(i, None)
+        wanted.update(readers)
+    return (wanted, keep, made), removed, ""
 
 
 def failures_of(experiments: list) -> list:
@@ -1973,6 +1971,8 @@ def crash_tail(f: dict, n: int = 8) -> list:
 def summarize(result: dict, markdown: bool) -> tuple:
     """What failed, for a person or a turn: (text, exit code) -- 0 the agent
     can repair it, 1 a finding, 3 nothing failed."""
+    if result.get("verdict") == "INCOMPLETE":
+        return "The replay was interrupted. Run step 10 again to resume.", 2
     fails = result.get("failures") or failures_of(result.get("experiments") or [])
     if result.get("verdict") == "PASS":
         return "The reproducibility gate passed.", 3
@@ -2044,8 +2044,7 @@ def summarize(result: dict, markdown: bool) -> tuple:
 
 def write_report(runs: str, result: dict) -> str:
     out = os.path.join(runs, "REPRO_GATE.json")
-    with open(out, "w", encoding="utf-8") as f:
-        json.dump(result, f, indent=2)
+    checkpoint.atomic_json(out, result)
     return out
 
 
@@ -2073,9 +2072,10 @@ def main() -> None:
     ap.add_argument("--claims-only", action="store_true",
                     help="skip the re-run; only check that the paper's cited "
                          "numbers appear in runs/results/ (needs submission.json)")
-    ap.add_argument("--retry-failed", action="store_true",
-                    help="after a failed run: re-run only what failed (and what reads it), unless "
-                         "anything else changed")
+    retry = ap.add_mutually_exclusive_group()
+    retry.add_argument("--retry-failed", action="store_true",
+                       help="resume and reuse unchanged passes after a repair")
+    retry.add_argument("--fresh", action="store_true", help="discard saved comparisons and replay every entry")
     ap.add_argument("--summary", action="store_true",
                     help="say what the last run found, and exit 0 if the agent can repair it, "
                          "1 if it is a finding, 2 if there is no report, 3 if it passed")
@@ -2093,6 +2093,8 @@ def main() -> None:
         text, code = summarize(result, markdown=True)
         print(text)
         sys.exit(code)
+
+    checkpoint.prepare(work)
 
     # The sweep code is written fresh each run and has picked both spellings, so
     # accept either rather than failing on a filename.
@@ -2140,6 +2142,9 @@ def main() -> None:
     if a.only and not any(e["script"] == a.only for e in exps):
         print(f"repro-gate: no entry runs {a.only}", file=sys.stderr)
         sys.exit(2)
+    if (a.claims_only or a.aggregation) and checkpoint.load(work).get("status") == "running":
+        print("repro-gate: incomplete experiment replay. Resume step 10 first.", file=sys.stderr)
+        sys.exit(2)
     if a.aggregation:
         entry = replay_aggregation(work, runs, man, interpreter(man, work))
         entry.pop("_outputs", None)
@@ -2170,22 +2175,35 @@ def main() -> None:
     if a.claims_only:
         print("repro-gate: --claims-only, skipping the execution replay")
     else:
-        now = fingerprints(work, runs, man, exps)
         wanted = set(range(len(exps)))
-        kept_from, keep, removed = None, {}, []
+        keep, removed, made = {}, [], {}
         if a.only:
             wanted = closure({i for i, e in enumerate(exps) if e["script"] == a.only}, deps)
             mode = "only"
-        elif a.retry_failed:
-            plan, removed, why = plan_retry(work, runs, man, exps, deps, now)
-            if plan:
-                wanted, keep, kept_from = plan
-                mode = "retry"
-                retried = [exps[i]["script"] for i in sorted(wanted)]
-                print(f"repro-gate: running again what failed ({len(wanted)} of {len(exps)}); "
-                      f"{len(keep)} kept from {kept_from}", flush=True)
+        else:
+            prior = checkpoint.load(work)
+            now = fingerprints(work, runs, man, exps, deps, python_cmd)
+            if a.retry_failed or (not a.fresh and prior.get("status") == "running"):
+                plan, removed, why = plan_retry(work, exps, deps, prior, now)
+                if plan:
+                    wanted, keep, made = plan
+                    mode = "retry"
+                    retried = [exps[i]["script"] for i in sorted(wanted)]
+                    print(f"repro-gate: re-running {len(wanted)} of {len(exps)}; "
+                          f"{len(keep)} kept from verified checkpoints", flush=True)
+                else:
+                    print(f"repro-gate: every entry runs ({why})", flush=True)
             else:
-                print(f"repro-gate: every entry runs ({why})", flush=True)
+                removed = carry_pending(prior, exps, now)
+            now.setdefault("pending", [])
+            for i, record in keep.items():
+                now["entries"][i] = record
+            # A partial run can never be the last successful replay. Persist
+            # the kept entries too, so even a second interruption is safe.
+            write_report(runs, {"verdict": "INCOMPLETE", "mode": mode, "experiments": []})
+            save_state(work, "declared", {})
+            checkpoint.save(work, now)
+            checkpoint.prune(work, keep.values())
         env = man.get("env", {})
         outputs = {e["output"]: e["script"] for e in exps}
         sources = {}
@@ -2196,23 +2214,43 @@ def main() -> None:
             except OSError:
                 pass
         readers = set().union(*(closure(deps[i], deps) for i in wanted)) if wanted else set()
-        scratch = tempfile.mkdtemp(prefix="reprogate-keep-")
-        made, entries = {}, {}
-        # What each entry's re-run wrote, this run's or, for one kept, the
-        # run's it is kept from: an entry naming one of them without running
-        # after its maker fails as that (unordered_input).
-        made_paths = {j: list(e.get("made") or []) for j, e in keep.items()}
+        scratch = (tempfile.mkdtemp(prefix="reprogate-keep-") if a.only
+                   else os.path.join(work, checkpoint.FILES))
+        os.makedirs(scratch, exist_ok=True)
+        entries = {}
+        for i, record in keep.items():
+            entries[i] = {**record["result"], "kept": True, "kept_from": record["checked_at"]}
+        made_paths = {i: e.get("made", []) for i, e in entries.items()}
+
+        def record_entry(i, entry, folder=None):
+            entries[i] = entry
+            made_paths[i] = entry.get("made", [])
+            if folder:
+                made[i] = folder
+            if a.only:
+                return
+            record = now["entries"][i]
+            now["pending"] = [e for e in now["pending"]
+                              if (e["script"], e["output"]) != (entry["script"], entry["output"])]
+            if entry["verdict"] != "PASS":
+                now["pending"].append({k: entry[k] for k in ("script", "output", "failure")})
+            record.update(result=entry, checked_at=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
+            if folder and entry["verdict"] == "PASS":
+                record.update(folder=os.path.basename(folder), digest=checkpoint.digest_tree(folder))
+            checkpoint.save(work, now)
+            print(f"repro-gate: [{len(entries)}/{len(exps)}] {entry['script']} {entry['verdict']}", flush=True)
+
         try:
             for i in order:
                 if i not in wanted:
                     continue
                 exp = exps[i]
-                missing = sorted(j for j in closure(deps[i], deps) - {i} if j not in made)
+                missing = sorted(j for j in closure(deps[i], deps) if j not in made)
                 if missing:
-                    entries[i] = {"script": exp["script"], "output": exp["output"], "verdict": "FAIL",
-                                  "failure": "blocked",
-                                  "why": f"it runs after {exps[missing[0]]['script']}, which did not run to the end",
-                                  "hint": "repair the entry it reads; this one runs once that one does."}
+                    record_entry(i, {"script": exp["script"], "output": exp["output"], "verdict": "FAIL",
+                                     "failure": "blocked",
+                                     "why": f"it runs after {exps[missing[0]]['script']}, which did not run to the end",
+                                     "hint": "repair the entry it reads; this one runs once that one does."})
                     allok = False
                     continue
                 ahead = closure(deps[i], deps) - {i}
@@ -2232,20 +2270,16 @@ def main() -> None:
                     entry, kept = run_one(runs, exp, env, python_cmd, feed, scratch if i in readers else None, outputs,
                                           after, sources)
                     entry["first_attempt"] = {"verdict": first["verdict"], "problems": first["problems"]}
-                if kept:
-                    made[i] = kept
-                made_paths[i] = list(entry.get("made") or [])
-                entries[i] = entry
+                record_entry(i, entry, kept)
                 allok &= entry["verdict"] == "PASS"
         finally:
-            shutil.rmtree(scratch, ignore_errors=True)
-        # Once every entry has run, whatever the order: a failed one that names
-        # what another made, and does not run after it, fails as that.
-        for i in list(entries):
+            if a.only:
+                shutil.rmtree(scratch, ignore_errors=True)
+        # Diagnose unordered reads only once all producers are known.
+        for i in wanted:
             entries[i] = unordered(entries[i], i, exps, deps, sources, made_paths)
-        for i, e in keep.items():
-            entries[i] = {**e, "kept": True, "kept_from": e.get("kept_from") or kept_from}
-            allok &= e.get("verdict") == "PASS"
+            if not a.only:
+                now["entries"][i]["result"] = entries[i]
         report = [entries[i] for i in range(len(exps)) if i in entries]
         for e in removed:
             report.append({"script": e.get("script"), "output": e.get("output"), "verdict": "FAIL",
@@ -2255,9 +2289,7 @@ def main() -> None:
                                     "dropped, its results and every claim on them go too -- step 5 again.")})
             allok = False
         if not a.only:
-            os.makedirs(os.path.join(work, ".aris"), exist_ok=True)
-            with open(os.path.join(work, STATE), "w", encoding="utf-8") as f:
-                json.dump({**now, "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}, f, indent=1)
+            checkpoint.prune(work, now["entries"])
             # Link 1 of the evidence chain: the declared outputs this replay
             # re-made, by hash -- evidence only while they stay as verified.
             save_state(work, "declared", {
@@ -2405,6 +2437,10 @@ def main() -> None:
     if retried is not None:
         result["retried"] = retried
     write_report(runs, result)
+    if not a.only and not a.claims_only:
+        now["pending"] = [{k: e[k] for k in ("script", "output", "failure")} for e in report
+                          if e.get("failure") and not e.get("aggregation")]
+        checkpoint.save(work, now, "passed" if result["verdict"] == "PASS" else "failed")
 
     # Hand the verdict to ARIS's own enforcer in its own schema. This fills the
     # paper-claim-audit slot, which normally wants a zero-context cross-model
@@ -2418,7 +2454,8 @@ def main() -> None:
         "FAIL" if not allok else "ERROR" if unchecked else "PASS",
         ("reproduction_or_citation_failure" if not allok
          else "cited_numbers_not_checked" if unchecked else "numbers_reproduce_and_are_cited"),
-        (f"Re-ran {len(report)} experiment(s) from a clean copy of runs/ and diffed "
+        (f"Checked {len(report)} entries ({sum(bool(e.get('kept')) for e in report)} "
+         f"from saved clean replays) and diffed "
          f"every leaf number against the recorded results; "
          f"{'all matched' if allok else f'{nprob} problem(s) found'}. "
          f"Cited-number check: "

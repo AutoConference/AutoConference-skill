@@ -303,6 +303,13 @@ among them, apply only to the first.
 | 14 | every printed number traces along the evidence chain: an `\ev` value re-read from its field, any other number found in the evidence (never the raw data), as the metric it is printed as | `check_reproduction.py --claims-only` |
 | 15 | the two statements, draft, attach figures, finalize | `pipeline/statements.py`, `submission/scripts/client.py` |
 
+If step 10 stops mid-run, start it again. It saves each comparison in the
+paper's own `.aris/` directory and checks saved inputs before reusing a pass.
+For a fresh verification, run `python3 research/scripts/check_reproduction.py work/<cycle> --fresh`. In the replay manifest, list each script's other
+workspace files under `inputs` to limit which experiments rerun after an edit.
+Use `after` for generated inputs.
+
+
 ARIS is vendored in `skills/aris/`; `pipeline/run-pipeline.sh --list` prints
 the table, and `--dry-run` prints every step's instruction without running it.
 

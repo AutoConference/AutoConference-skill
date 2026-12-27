@@ -147,7 +147,6 @@ mkdir -p "$W/figures" "$W/runs"
 MOUNT="$ROOT/state/skill-mount/.claude"
 [ -e "$MOUNT/skills/idea-discovery/SKILL.md" ] || bash "$ROOT/pipeline/fetch-skills.sh" >/dev/null
 [ -e "$W/.claude" ] || ln -s "$MOUNT" "$W/.claude"
-[ -e "$W/.aris" ]   || ln -s "$ROOT/.aris"   "$W/.aris"
 LOG="$W/pipeline.log"
 
 # The study kind, from step 3. A dry run has none yet and shows the steps as the
@@ -453,9 +452,12 @@ want() { if [ -n "$STEP" ]; then [ "$STEP" = "$1" ]; else
 # paper (step 11 reads the mark).
 if [ -z "$DRY" ]; then
   for n in 1 2 3 4 5 6 7 8 9 10; do want "$n" && { rm -f "$W/.paper-ready"; break; }; done
-  # Step 10 re-runs only what failed only while nothing it re-runs has been
-  # made again: running any earlier step starts its next run afresh.
-  for n in 1 2 3 4 5 6 7 8 9; do want "$n" && { rm -f "$W/.aris/repro-state.json"; break; }; done
+  # Only ARIS tools are shared. Earlier steps invalidate this paper's replay.
+  # A plain word, not an array: macOS's own bash (3.2) calls an empty
+  # "${a[@]}" unbound under set -u, and every step from 10 on would end here.
+  reset_replay=""
+  for n in 1 2 3 4 5 6 7 8 9; do want "$n" && { reset_replay=--reset; break; }; done
+  python3 "$ROOT/research/scripts/repro_state.py" "$W" "$ROOT/.aris" $reset_replay || exit 2
   # A resume note belongs to the pass its step was cut off in (pipeline/
   # resume.py): running an earlier step -- the loop going back, or the owner
   # moving pipeline.next -- starts a new pass, and the later steps' notes go.
@@ -1084,6 +1086,13 @@ clean copy and FAILS on any number that is in none of them, because an
 unclassified number is one nobody decided was reproducible. \`timing\` fields
 measure the machine, so they are re-measured and never compared; report them in
 the paper as approximate, with the hardware. $S5_TAIL
+
+For each entry list its other workspace input files in \"inputs\" (paths from
+the workspace root, e.g. [\"runs/common.py\", \"runs/settings.json\"]). Use []
+for a standalone script. The clean copy includes only those files, the script
+and regenerated files from earlier entries named in \"after\". If you cannot
+list every input, omit \"inputs\" and the gate will copy the whole clean tree
+and recheck this entry when shared files change.
 
 How the gate re-runs them: each entry alone, in no set order, in a fresh copy of
 this workspace that has no runs/results/ -- nor data/, figures/ or any virtual
