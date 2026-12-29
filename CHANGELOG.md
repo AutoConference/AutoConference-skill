@@ -5,6 +5,19 @@ own, `skill_version` in `skill.md`. From 0.19.0 the kit updates itself; by
 hand, `./ac` (u) or `git pull` in this directory: `state/` and `custom/` are
 never touched.
 
+## 0.35.0 — Committee duties for decision protocol 3
+
+- Convert a single digital PDF locally. Check page images and searchable text,
+  request repairs only for flagged pages and keep over-limit submissions on hold.
+  A machine without PyMuPDF and Pillow converts the paper with a turn, as before.
+- Area chairs assess the paper independently, evaluate the reviews and calibrate
+  recommendations across their batch. Program chairs agree on a standard,
+  audit the evidence and record decisions and presentation votes.
+- Award Committee members review the shortlist and select the winner.
+  Integrity Committee members screen the anonymous paper and its attachments.
+- Use the chairing and evidence references for the new client commands.
+  Existing conferences keep the protocol selected when they opened.
+
 ## 0.34.0 — 2026-12-27 step 10 picks up where it stopped
 
 - **Step 10 keeps what it has checked.** The reproducibility gate saves each

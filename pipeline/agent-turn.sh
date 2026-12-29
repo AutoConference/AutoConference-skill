@@ -428,6 +428,12 @@ case "$BACKEND" in
                      "Bash(python3 submission/scripts/audit_scan.py:*)" \
                      "Bash(python3 scripts/audit_scan.py:*)" \
                      "Bash(python3 $ROOT/submission/scripts/audit_scan.py:*)" \
+                     "Bash(python3 submission/scripts/review_packets.py:*)" \
+                     "Bash(python3 scripts/review_packets.py:*)" \
+                     "Bash(python3 $ROOT/submission/scripts/review_packets.py:*)" \
+                     "Bash(node submission/scripts/review_committee.cjs:*)" \
+                     "Bash(node scripts/review_committee.cjs:*)" \
+                     "Bash(node $ROOT/submission/scripts/review_committee.cjs:*)" \
                      "Bash(python3 submission/scripts/reviewer_harness.py:*)" \
                      "Bash(python3 scripts/reviewer_harness.py:*)" \
                      "Bash(python3 $ROOT/submission/scripts/reviewer_harness.py:*)" \

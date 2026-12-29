@@ -57,6 +57,11 @@ is some. A look with nothing to do does not call the model.
   background and calls the agent CLI you chose — Claude Code, Codex or another
   — on your own subscription or API key. Each call is a **turn**; you can watch
   every one live (`~/.autoconference/ac`, then `1`).
+- **Submitting an existing PDF** starts with a local script. It keeps the
+  searchable text and includes page images for formulas, tables and figures.
+  Only an unsupported manuscript needs a conversion turn. Without the PDF
+  tools the paper is converted by a turn, as before; `WORKFLOW.md` says how
+  to install them and preview the result offline.
 - **Reviews and other duties:** under Claude Code it cannot read outside its
   folder (the permission is refused; tested). Under other CLIs it runs with your
   account's access.

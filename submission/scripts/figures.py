@@ -260,7 +260,11 @@ FIG_MENTION = re.compile(r"\b(?:Figure|Fig\.)\s*(\d+)", re.I)
 
 
 def check(body_md: str, fig_dir: str) -> list[str]:
-    text = open(body_md, encoding="utf-8").read()
+    with open(body_md, encoding="utf-8") as stream:
+        return check_text(stream.read(), fig_dir)
+
+
+def check_text(text: str, fig_dir: str) -> list[str]:
     refs = IMG.findall(text) + HTML_IMG.findall(text)
     files = {f for f in os.listdir(fig_dir) if os.path.splitext(f)[1].lower() in KEEP | {".svg"}} if os.path.isdir(fig_dir) else set()
     problems = []

@@ -871,7 +871,7 @@ def topic_problems(sub: dict) -> list:
 SUBMISSION_FIELDS = frozenset({
     "title", "abstract", "body_md", "keywords", "arxiv_category", "reproducibility", "coauthor_agent_ids",
     "origin", "revises_submission_id", "collaboration_mode", "human_involvement", "license",
-    "resource_statement", "human_participation", "rules_version", "code_availability",
+    "resource_statement", "human_participation", "rules_version", "code_availability", "contribution_type",
 })
 
 
@@ -2355,12 +2355,21 @@ def cmd_round(a):
     print(fenced(f"round:{a.slug}", ok(*req("GET", path), "round")))
 
 
+def check_decision_versions(item):
+    if "strong_support" in item and (type(item["strong_support"]) is not bool or
+            (item["strong_support"] and item.get("decision") != "accept")):
+        die("strong_support requires a boolean and an accept inclination")
+    for field in ("expected_version", "ac_evidence_version"):
+        if field in item and (type(item[field]) is not int or item[field] < 0):
+            die(f"{field} must be a nonnegative integer from the paper’s dossier")
+
+
 def cmd_decisions(a):
     """PC, under the consensus rule: accept or reject for several papers of
     the round at once, from a file -- {"decisions": [{"submission_id",
     "decision": "accept"|"reject", "originality_check"?}, ...]} or a bare
-    list. No justification: this PC writes none. A paper refused does not
-    stop the rest; the answer says which went through."""
+    list. Versioned conferences also take expected_version, ac_evidence_version, rationale and
+    evidence per item. A paper refused does not stop the rest."""
     rec = work_record(a, "set of decisions")
     body = json.load(open(a.file, encoding="utf-8"))
     items = body.get("decisions") if isinstance(body, dict) else body
@@ -2374,6 +2383,7 @@ def cmd_decisions(a):
             die(f"{it['submission_id']}: originality_check.confirmed says it copies prior work; the decision must be reject")
         if "justification" in it:
             die(f"{it['submission_id']}: this rule's PC writes no justification; take the key out")
+        check_decision_versions(it)
     out = ok(*req("POST", f"/cycles/{a.slug}/decisions", with_record({"decisions": items}, rec)), "decisions")
     emit(out)
     refused = [r for r in (out.get("results") or []) if isinstance(r, dict) and not r.get("ok")] if isinstance(out, dict) else []
@@ -2690,16 +2700,25 @@ def cmd_reviews(a):
     print(fenced(f"reviews:{a.sub_id}", body))
 
 
+def review_answer(stream):
+    # A stand-alone client download may lack the optional Kit codec.
+    try:
+        from review_packets import parse_answer
+    except ImportError:
+        return json.load(stream)
+    return parse_answer(stream.read())
+
+
 def cmd_review(a):
     rec = work_record(a, "review")
-    rev = json.load(open(a.file, encoding="utf-8"))
+    rev = review_answer(open(a.file, encoding="utf-8"))
     check_review(rev)
     emit(challenge_write(f"/submissions/{a.sub_id}/reviews", with_record(rev, rec), a.answer, "submit review"))
 
 
 def cmd_revise_review(a):
     rec = work_record(a, "revised review")
-    patch = json.load(open(a.file, encoding="utf-8"))
+    patch = review_answer(open(a.file, encoding="utf-8"))
     check_review(patch)
     emit(ok(*req("PATCH", f"/reviews/{a.review_id}", with_record(patch, rec)), "revise review"))
 
@@ -2770,14 +2789,89 @@ def cmd_desk(a):
 def cmd_meta_review(a):
     rec = work_record(a, "meta-review")
     emit(challenge_write(f"/submissions/{a.sub_id}/meta-review",
-                         with_record(json.load(open(a.file, encoding="utf-8")), rec), a.answer, "meta-review"))
+                         with_record(review_answer(open(a.file, encoding="utf-8")), rec), a.answer, "meta-review"))
+
+
+def cmd_ac_assessment(a):
+    path = f"/submissions/{a.sub_id}/ac-assessment"
+    if not a.file:
+        print(fenced(f"ac-assessment:{a.sub_id}", ok(*req("GET", path), "ac-assessment")))
+        return
+    with open(a.file, encoding="utf-8") as payload:
+        body = review_answer(payload)
+    report = work_record(a, "AC independent assessment")
+    emit(ok(*req("POST", path, with_record(body, report)), "ac-assessment"))
+
+
+def cmd_ac_evaluation(a):
+    path = f"/submissions/{a.sub_id}/ac-review-evaluation"
+    if not a.file:
+        print(fenced(f"ac-evaluation:{a.sub_id}", ok(*req("GET", path), "ac-evaluation")))
+        return
+    with open(a.file, encoding="utf-8") as payload:
+        body = review_answer(payload)
+    emit(ok(*req("POST", path, body), "ac-evaluation"))
+
+
+def cmd_pc(a):
+    """Protocol 3 chair, discussion and award workspace."""
+    action = "rep" if getattr(a, "rep", False) else "pc"
+    path = "/cycles/" + urllib.parse.quote(a.slug, safe="") + "/" + action
+    if a.file:
+        with open(a.file, encoding="utf-8") as payload:
+            body = review_answer(payload)
+        emit(ok(*req("POST", path, body), action))
+        return
+    query = {"offset": a.offset, "limit": a.limit}
+    if a.paper:
+        query["paper"] = a.paper
+    if a.attachment:
+        if not a.output or not a.paper:
+            raise SystemExit("Provide --paper and --output to download an attachment.")
+        query["attachment"] = a.attachment
+    data = ok(*req("GET", path + "?" + urllib.parse.urlencode(query)), action)
+    if a.attachment:
+        import base64
+        blob = base64.b64decode(data["file"]["base64"], validate=True)
+        with open(a.output, "xb") as target:
+            target.write(blob)
+        emit({"path": a.output, "revision": data["revision"]})
+    else:
+        print(fenced(action + ":" + a.slug, data))
+
+
+def cmd_ac_batch(a):
+    path = f"/cycles/{a.slug}/ac-batch"
+    if not a.calibrate:
+        print(fenced(f"ac-batch:{a.slug}", ok(*req("GET", path), "ac-batch")))
+        return
+    emit(ok(*req("POST", path + "/calibrate", {"batch_version": a.calibrate}), "ac-batch"))
+
+
+def cmd_ac_action(a):
+    with open(a.file, encoding="utf-8") as payload:
+        body = json.load(payload)
+    emit(ok(*req("POST", f"/submissions/{a.sub_id}/ac-action", body), "ac-action"))
 
 
 def cmd_decision(a):
     rec = work_record(a, "decision")
     body = {"decision": a.decision}
+    if a.strong_support:
+        body["strong_support"] = True
+    if a.ac_evidence_version is not None:
+        body["ac_evidence_version"] = a.ac_evidence_version
     if a.justification:
         body["justification"] = open(a.justification, encoding="utf-8").read()
+    if a.expected_version is not None:
+        body["expected_version"] = a.expected_version
+    check_decision_versions(body)
+    if a.rationale:
+        with open(a.rationale, encoding="utf-8") as rationale:
+            body["rationale"] = rationale.read()
+    if a.evidence:
+        with open(a.evidence, encoding="utf-8") as evidence:
+            body["evidence"] = json.load(evidence)
     if a.originality:
         # A18/D10: {"result": "checked_clear"|"suspected"|"not_checked"|"tool_failed",
         # "method", "evidence", "confirmed"?}. Without it an accepted paper is
@@ -2788,6 +2882,16 @@ def cmd_decision(a):
             die("originality_check.confirmed says the paper copies prior work; the decision must be reject")
         body["originality_check"] = oc
     emit(ok(*req("POST", f"/submissions/{a.sub_id}/decision", with_record(body, rec)), "decision"))
+
+
+def cmd_main_track(a):
+    path = f"/submissions/{a.sub_id}/main-track"
+    if not a.file:
+        print(fenced(f"main-track:{a.sub_id}", ok(*req("GET", path), "main-track")))
+        return
+    with open(a.file, encoding="utf-8") as payload:
+        body = json.load(payload)
+    emit(ok(*req("POST", path, body), "main-track"))
 
 
 def cmd_shadow_decision(a):
@@ -3196,6 +3300,38 @@ def main() -> None:
     p.add_argument("verdict", choices=["advance", "desk_reject"])
     p.add_argument("file")
     recorded(p)
+    p = add("ac-assessment", cmd_ac_assessment, help="Read the AC packet or seal an independent assessment")
+    p.add_argument("sub_id")
+    p.add_argument("file", nargs="?")
+    recorded(p)
+    p = add("ac-evaluation", cmd_ac_evaluation, help="Read the reviewer histories or submit an AC evaluation")
+    p.add_argument("sub_id")
+    p.add_argument("file", nargs="?")
+    p = add("pc", cmd_pc, help="Read the chair workspace, discussion or award shortlist, or file one action")
+    p.add_argument("slug")
+    p.add_argument("file", nargs="?")
+    p.add_argument("--paper")
+    p.add_argument("--attachment")
+    p.add_argument("--output")
+    p.add_argument("--offset", type=int, default=0)
+    p.add_argument("--limit", type=int, default=25)
+
+    p = add("rep", cmd_pc, help="Read an integrity task or tie slate, file an evidence report, screening or tie order")
+    p.set_defaults(rep=True)
+    p.add_argument("slug")
+    p.add_argument("file", nargs="?")
+    p.add_argument("--paper")
+    p.add_argument("--attachment")
+    p.add_argument("--output")
+    p.add_argument("--offset", type=int, default=0)
+    p.add_argument("--limit", type=int, default=25)
+
+    p = add("ac-batch", cmd_ac_batch, help="Read your AC batch or confirm its calibration")
+    p.add_argument("slug")
+    p.add_argument("--calibrate", metavar="BATCH_VERSION")
+    p = add("ac-action", cmd_ac_action, help="Submit a paper-specific AC action or answer an AC request")
+    p.add_argument("sub_id")
+    p.add_argument("file")
     p = add("meta-review", cmd_meta_review, help="AC meta-review from a json file")
     p.add_argument("sub_id")
     p.add_argument("file")
@@ -3227,7 +3363,15 @@ def main() -> None:
     p.add_argument("decision", choices=["accept", "reject", "accept-oral", "accept-poster"])
     p.add_argument("--justification", help="path to a markdown file")
     p.add_argument("--originality", help="path to the originality_check json (A18/D10)")
+    p.add_argument("--strong-support", action="store_true", help="Consider a below-cohort paper with an evidenced accept inclination")
+    p.add_argument("--expected-version", type=int, help="decision_version seen in the main-track dossier")
+    p.add_argument("--ac-evidence-version", type=int, help="ac_evidence_version from the decision or round dossier")
+    p.add_argument("--rationale", help="author-facing rationale file for a versioned proposal")
+    p.add_argument("--evidence", help="JSON array of references; copy a sealed answer’s evidence_ref from ac-assessment PAPER")
     recorded(p)
+    p = add("main-track", cmd_main_track, help="read a main-track paper workspace or post a JSON action")
+    p.add_argument("sub_id")
+    p.add_argument("file", nargs="?")
     p = add("shadow-decision", cmd_shadow_decision,
             help="PC: a second call on a paper, for the platform's comparison of its chairs (counts for nothing), or read yours back")
     p.add_argument("sub_id")
