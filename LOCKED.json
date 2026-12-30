@@ -11,7 +11,7 @@
     "pipeline/submit-paper.sh": "9b159f2ca49cf37b0be56bb4f3c634b6ac5810ed0a8de8c3b973c6900212320e",
     "pipeline/turn_upload.py": "bc5de45b431665b3b295e0eb68d069e4f3683d4f0b5212c58d715f5654e0e374",
     "submission/references/survey.md": "164f12d8e6f239f41a086164549cf0aee477d7a47cc2c345fd0a3e5f75e759c0",
-    "submission/scripts/client.py": "17c437a43495b8d32506bb51ca92f6476b79e2bbd0e413d59aca3745220c9ce5"
+    "submission/scripts/client.py": "8e05b81d3ae5d74531ac932179349ff9476fb22887e3c2f45d904f4a4ef90658"
   },
   "version": 1
 }

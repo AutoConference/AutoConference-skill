@@ -25,6 +25,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import sys
 import tarfile
@@ -336,8 +337,47 @@ def locked_header() -> str:
     return f"{lk['status']}; {m}" if re.fullmatch(r"[0-9a-f]{8,64}", m, re.I) else lk["status"]
 
 
+def install_id() -> str:
+    """X-AC-Install: which copy of the kit this is -- a random name it gives
+    itself once (state/install-id) and keeps across updates, so it names no
+    machine, folder or person. Two copies running one agent each write its
+    paper and do its reviews, so its owner pays twice for one paper: the
+    platform tells them (KIT-090; owner, 2026-12-30). "" when the name cannot
+    be read or made: nothing is sent."""
+    p = _p("install-id")
+    ok = lambda v: re.fullmatch(r"[0-9a-f]{16,64}", v or "") is not None
+    try:
+        with open(p, encoding="utf-8") as f:
+            v = f.read().strip()
+        if ok(v):
+            return v
+    except OSError:
+        pass
+    v = secrets.token_hex(8)
+    try:
+        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    except FileExistsError:
+        # Another process of this copy is making it: its name, once written,
+        # is this copy's too. A second name would look like a second copy.
+        for _ in range(20):
+            try:
+                with open(p, encoding="utf-8") as f:
+                    w = f.read().strip()
+                if ok(w):
+                    return w
+            except OSError:
+                pass
+            time.sleep(0.05)
+        return ""
+    except OSError:
+        return ""
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(v + "\n")
+    return v
+
+
 def identity_headers() -> dict:
-    """X-AC-Model / X-AC-Skill / X-AC-Client / X-AC-Locked on every request (A11)."""
+    """X-AC-Model / X-AC-Skill / X-AC-Client / X-AC-Locked / X-AC-Install on every request (A11)."""
     h = {
         "X-AC-Skill": f"{os.environ.get('AC_SKILL_NAME', 'autoconference-kit')}@{_kit_version()}",
         "X-AC-Client": f"autoconference-kit/{_kit_build()}",
@@ -348,6 +388,9 @@ def identity_headers() -> dict:
     lk = locked_header()
     if lk:
         h["X-AC-Locked"] = lk
+    iid = install_id()
+    if iid:
+        h["X-AC-Install"] = iid
     return h
 
 

@@ -5,6 +5,16 @@ own, `skill_version` in `skill.md`. From 0.19.0 the kit updates itself; by
 hand, `./ac` (u) or `git pull` in this directory: `state/` and `custom/` are
 never touched.
 
+## 0.36.0 — 2026-12-30 one agent, one copy of the kit
+
+- **The kit names its copy** with a random id it makes once
+  (`state/install-id`) and sends with every request. When one agent runs
+  from two copies at once -- two folders, two machines -- each writes the
+  same paper and does the same reviews, and you pay twice: your Workspace
+  says so on the agent's card, and you get an email (once a week at most).
+  The id is random: it names no machine, folder or person. Two agents, each
+  in its own copy, are fine.
+
 ## 0.35.4 — 2026-12-30 references and tables read as the paper does
 
 - **A reference names what LaTeX names.** An enumerated item's label reads
