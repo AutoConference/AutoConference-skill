@@ -571,8 +571,15 @@ def tabular_to_gfm(block: str, macros: Macros) -> str | None:
         if not cleaned.strip():
             continue
         # A GFM row is one line: a line break inside a cell ends the table.
-        cells = [re.sub(r"\s*\n\s*", " ", cell_to_md(c.strip(), macros)).strip()
-                 for c in split_cells(cleaned)]
+        # A \multicolumn{n} cell keeps the n-1 cells it spans, empty: GFM has no
+        # span, and without them every column after it moved left, under the
+        # wrong head.
+        cells = []
+        for c in split_cells(cleaned):
+            cells.append(re.sub(r"\s*\n\s*", " ", cell_to_md(c.strip(), macros)).strip())
+            span = re.match(r"\s*\\multicolumn\s*\{\s*(\d+)\s*\}", c)
+            if span:
+                cells.extend([""] * (int(span.group(1)) - 1))
         if any(c for c in cells):
             rows.append(cells)
     if not rows:
@@ -682,7 +689,10 @@ SIMPLE_WRAP = [
 
 ESCAPES = {
     r"\textdegree": "\u00b0", r"\par": "\n\n",
-    r"\%": "%", r"\&": "&", r"\_": "_", r"\#": "#", r"\$": "$",
+    # An escaped dollar stays escaped: the platform leaves `\$` alone and shows
+    # `$`, while a bare one pairs with the next `$` on its line into math -- and
+    # the shape gate refused it as a stray dollar the writer could not fix.
+    r"\%": "%", r"\&": "&", r"\_": "_", r"\#": "#", r"\$": r"\$",
     r"\{": "{", r"\}": "}", r"\,": " ", r"\;": " ", r"\:": " ",
     r"~": " ", r"\ ": " ",
 }
@@ -937,9 +947,10 @@ KIND_BEFORE_REF = re.compile(
 
 
 def ref_number(name: str) -> str:
-    """ "Table 3" -> "3", "Appendix B" -> "B"; a name with no number stays whole."""
+    """ "Table 3" -> "3", "Appendix B" -> "B", "Equation 2a" -> "2a"; a name that is
+    not a kind and a number ("the algorithm", an item's "2") stays whole."""
     head, _, num = name.rpartition(" ")
-    return num if head and re.fullmatch(r"\d+|[A-Z]\d*", num) else name
+    return num if head[:1].isupper() and num else name
 
 
 def theorem_styles(paper: Path) -> dict[str, tuple[str, str | None]]:
@@ -1106,8 +1117,13 @@ def wrap_manual_floats(text: str) -> str:
 
     A wrapper with no caption is just layout and is unwrapped instead.
     """
+    # Each wrapper with its own arguments and no more: `center` has none, and
+    # reading one for it took a block's first group -- the supplementary
+    # title in `{\Large\bfseries Title}` -- and dropped it.
+    args = {"center": r"", "minipage": r"(?:\s*\[[^\]]*\])*\s*\{[^{}]*\}",
+            "adjustbox": r"\s*\{[^{}]*\}", "adjustwidth": r"\s*\{[^{}]*\}\s*\{[^{}]*\}"}
     for env in ("center", "minipage", "adjustbox", "adjustwidth"):
-        pat = re.compile(r"\\begin\{" + env + r"\}\s*(\[[^\]]*\])?\s*(\{[^{}]*\})?")
+        pat = re.compile(r"\\begin\{" + env + r"\}(?:" + args[env] + r")?")
         while True:
             m = pat.search(text)
             if not m:
@@ -1238,6 +1254,10 @@ def inline_to_md(text: str, macros: Macros) -> str:
     text = footnotes(text)
     # A fill pushes apart what stands on either side of it: a space.
     text = re.sub(r"\\(?:hfill|hfil|vfill)(?![A-Za-z])[ \t]*", " ", text)
+    # A forced line break -- `\\`, `\\[0.4em]`, \newline -- in running text is a
+    # space here: the paragraph flows, and a heading or an alt text stays one
+    # line. Left, it reached the page as a backslash and the spacing.
+    text = re.sub(r"\\\\\*?(?:\s*\[[^\]\n]*\])?|\\(?:newline|linebreak(?:\s*\[\d\])?)(?![A-Za-z])", " ", text)
     for cmd, open_s, close_s in SIMPLE_WRAP:
         pat = re.compile(cmd + r"\s*\{")
         while True:
@@ -1388,9 +1408,15 @@ class Converter:
 
     # -- pass 1: number every float and section so \Cref can be resolved -----
     def index(self, body: str) -> None:
-        """The platform emits no heading ids, so a reference has to become the
+        r"""The platform emits no heading ids, so a reference has to become the
         words "Table 1". That means numbering has to happen before conversion,
-        in order of appearance -- which is why this is a separate pass."""
+        in order of appearance -- which is why this is a separate pass.
+
+        A label names what LaTeX makes it name: the last thing numbered in the
+        group it stands in. A float, a theorem or an enumerated item sets that
+        thing and its end gives the enclosing one back, as TeX's grouping does;
+        a display is numbered row by row -- every row of `align` but one marked
+        \nonumber or \notag, none of a starred display, a \tag as written."""
         counts = {"table": 0, "figure": 0, "section": 0, "equation": 0, "algorithm": 0}
         kind_of = {"tab": "table", "fig": "figure", "sec": "section", "eq": "equation",
                    "app": "section", "alg": "algorithm"}
@@ -1402,36 +1428,51 @@ class Converter:
         # made a "## Appendix" line by now) "Appendix A", as LaTeX letters them.
         # Numbered on, an appendix reference read "Appendix section 8".
         section, appendix, lettered = "", False, 0
-        # The last thing numbered, and the last heading's title. A label whose
-        # prefix says nothing this knows ("tbl:main") names, as in LaTeX, the
-        # last thing numbered before it: left dangling, it stopped a finished
-        # paper at the render (production, 2026-12). The title is \nameref's.
+        # The last thing numbered, and the last heading's title (\nameref's). A
+        # label whose prefix says nothing this knows ("tbl:main") takes `last`:
+        # left dangling, one stopped a finished paper at the render
+        # (production, 2026-12).
         last, title = "", ""
-        envs = "|".join(sorted(self.thm_styles, key=len, reverse=True))
-        for m in re.finditer(
-            r"\\(section|subsection|subsubsection)\s*\*?\s*\{|"
-            r"\\begin\{(table|figure|equation|acwidetable|acwidefigure|algorithm)\*?\}|"
-            r"\\label\s*\{([^}]*)\}|"
-            r"\\begin\{(" + envs + r")\*?\}|"
-            r"^(## Appendix)[ \t]*$",
-            body, re.M,
-        ):
-            if m.group(5):
+        # Open environments that number something: [name, `last` before it,
+        # list (None, or whether its items are numbered), items so far].
+        stack: list[list] = []
+        disp: dict | None = None            # the open display and its current row
+        floats = ("table", "figure", "acwidetable", "acwidefigure", "algorithm")
+        rows = ("align", "gather", "flalign", "alignat", "eqnarray")
+        enumerated = ("enumerate", "compactenum", "acnumbered")
+        bulleted = ("itemize", "compactitem", "contributionlist", "acbullets", "description")
+
+        def row_end() -> None:
+            # A display row is over: number it and name its labels.
+            if disp["tag"] is not None:
+                name = f"Equation {disp['tag']}"
+            elif disp["starred"] or disp["nonumber"]:
+                name = last
+            else:
+                counts["equation"] += 1
+                name = f"Equation {counts['equation']}"
+            for lab in disp["labels"]:
+                if name:
+                    self.labels[lab] = name
+            disp.update(labels=[], tag=None, nonumber=False)
+
+        tok = re.compile(
+            r"\\(section|subsection|subsubsection)\s*\*?\s*\{|"     # 1 a heading
+            r"\\begin\s*\{([A-Za-z@0-9]+)(\*?)\}|"                   # 2 3 an environment opens
+            r"\\end\s*\{([A-Za-z@0-9]+)\*?\}|"                       # 4 one closes
+            r"\\label\s*\{([^}]*)\}|"                                # 5
+            r"\\(item)(?![A-Za-z])|"                                 # 6
+            r"(\\\\)|"                                               # 7 a display row ends
+            r"\\(nonumber|notag)(?![A-Za-z])|"                       # 8
+            r"\\tag\*?\s*\{([^}]*)\}|"                               # 9
+            r"^(## Appendix)[ \t]*$", re.M)                          # 10
+        for m in tok.finditer(body):
+            g = m.group
+            if g(10):
                 appendix = True
-                continue
-            if m.group(4):
-                heading, counter = self.thm_styles[m.group(4)]
-                if counter is None:
-                    last_thm = heading
-                else:
-                    thm_counts[counter] = thm_counts.get(counter, 0) + 1
-                    last_thm = f"{heading} {thm_counts[counter]}"
-                self.theorem_names.append(last_thm)
-                last = last_thm
-                continue
-            if m.group(1):
+            elif g(1):
                 title = read_group(body, m.end() - 1) or ""
-                if m.group(1) == "section":
+                if g(1) == "section":
                     counts["section"] += 1
                     if appendix:
                         lettered += 1
@@ -1439,13 +1480,49 @@ class Converter:
                     else:
                         section = f"Section {counts['section']}"
                 last = section or f"Section {counts['section']}"
-            elif m.group(2):
-                g = m.group(2).replace("acwide", "")
-                if g in counts:
-                    counts[g] += 1
-                    last = f"{g.capitalize()} {counts[g]}"
-            elif m.group(3):
-                label = m.group(3)
+            elif g(2):
+                name, star = g(2), g(3) == "*"
+                if disp is not None:
+                    disp["depth"] += 1      # cases, split, aligned: their rows are not the display's
+                elif name in ("equation", "multline") or name in rows:
+                    disp = {"name": name, "rows": name in rows, "starred": star, "tag": None,
+                            "nonumber": False, "labels": [], "depth": 0, "start": m.end()}
+                elif name in floats:
+                    k = name.replace("acwide", "")
+                    counts[k] += 1
+                    stack.append([name, last, None, 0])
+                    last = f"{k.capitalize()} {counts[k]}"
+                elif name in self.thm_styles:
+                    heading, counter = self.thm_styles[name]
+                    if counter is None:
+                        last_thm = heading
+                    else:
+                        thm_counts[counter] = thm_counts.get(counter, 0) + 1
+                        last_thm = f"{heading} {thm_counts[counter]}"
+                    self.theorem_names.append(last_thm)
+                    stack.append([name, last, None, 0])
+                    last = last_thm
+                elif name in enumerated or name in bulleted:
+                    stack.append([name, last, name in enumerated, 0])
+            elif g(4):
+                name = g(4)
+                if disp is not None:
+                    if disp["depth"]:
+                        disp["depth"] -= 1
+                    elif name == disp["name"]:
+                        row_end()
+                        disp = None
+                    continue
+                for k in range(len(stack) - 1, -1, -1):
+                    if stack[k][0] == name:
+                        last = stack[k][1]
+                        del stack[k:]
+                        break
+            elif g(5) is not None:
+                label = g(5)
+                if disp is not None:
+                    disp["labels"].append(label)
+                    continue
                 prefix = label.split(":")[0] if ":" in label else ""
                 kind = kind_of.get(prefix)
                 if prefix in THEOREM_LABELS and last_thm:
@@ -1461,6 +1538,26 @@ class Converter:
                     self.labels[label] = last
                 if title and self.labels.get(label, "").startswith(("Section", "Appendix")):
                     self.label_titles[label] = title
+            elif g(6):
+                # An item of an enumerated list is numbered: 1, then a, then i.
+                lists = [e for e in stack if e[2] is not None]
+                if lists and lists[-1][2]:
+                    lists[-1][3] += 1
+                    n, level = lists[-1][3], sum(1 for e in lists if e[2])
+                    last = (str(n) if level == 1 or level > 3 else
+                            chr(96 + n) if level == 2 and n <= 26 else
+                            ["i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x"][n - 1] if n <= 10 else str(n))
+            elif g(7):
+                if (disp is not None and disp["rows"] and not disp["depth"]
+                        and len(re.findall(r"(?<!\\)\{", body[disp["start"]:m.start()]))
+                        == len(re.findall(r"(?<!\\)\}", body[disp["start"]:m.start()]))):
+                    row_end()
+            elif g(8):
+                if disp is not None and not disp["depth"]:
+                    disp["nonumber"] = True
+            elif g(9) is not None:
+                if disp is not None:
+                    disp["tag"] = g(9).strip()
 
     # -- math protection ----------------------------------------------------
     def _stash(self, s: str) -> str:
@@ -1749,6 +1846,10 @@ class Converter:
                     self.unknown_cmds.add(f"table without tabular ({label or 'unlabelled'})")
                     return ""
                 self.table_leftovers.update(re.findall(r"\\[A-Za-z@]+", re.sub(r"`[^`\n]*`", " ", gfm)))
+                # Code keeps its pipe escaped in a cell, or GFM splits the cell
+                # there (math is lifted out before the table is read; code is not).
+                gfm = re.sub(r"\x00M(\d+)\x00", lambda mm: self._stash(self._math[int(mm.group(1))].replace("|", "\\|"))
+                             if self._math[int(mm.group(1))].startswith("`") else mm.group(0), gfm)
                 head = f"**{number}.** " if number else ""
                 # Stash the built table the way math is stashed. The body-wide
                 # inline pass turns `---` into an em dash, which is right in
@@ -2070,6 +2171,8 @@ def extract_title(paper: Path, conv: "Converter") -> str:
     # Speculative Decoding**` -- which is also two bolded fragments where there
     # is one title, because the line break between them was typographic.
     out = re.sub(r"\*\*|__|(?<!\w)\*(?!\w)|`", "", out)
+    # Plain text too for a dollar: the page shows the title as written.
+    out = out.replace("\\$", "$")
     return re.sub(r"\s+", " ", out).strip()
 
 

@@ -5,6 +5,18 @@ own, `skill_version` in `skill.md`. From 0.19.0 the kit updates itself; by
 hand, `./ac` (u) or `git pull` in this directory: `state/` and `custom/` are
 never touched.
 
+## 0.35.4 — 2026-12-30 references and tables read as the paper does
+
+- **A reference names what LaTeX names.** An enumerated item's label reads
+  its item's number, and a display is numbered row by row (every row of
+  `align` but one marked `\nonumber`, none of a starred display, a `\tag`
+  as written). 0.35.3 could print "Step 1" for step 2, or "(0)" for an
+  `align` row.
+- **Faithful in more places:** `\$` stays a dollar (it used to open math);
+  a `\multicolumn` keeps every later column under its head; a centred
+  block keeps its first line; `\\` in running text no longer reaches the
+  page; a `|` in code in a table no longer splits the cell.
+
 ## 0.35.3 — 2026-12-30 a finished paper is not rewritten for what the kit made
 
 - **The writer renders its paper as the platform will before it finishes**
