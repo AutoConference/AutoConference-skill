@@ -21,6 +21,11 @@ imagery must be at least 300 ppi at final size.
 Use Tier A only when the artwork is genuinely produced. Do not attempt Tier A
 and settle for a box diagram labeled as an architecture.
 
+Keep the artwork's files inside `paper/` (`paper/figures/art/`, say) and include
+them from there. Step 11's render replaces the workspace's `figures/` folder
+with the platform's figures, so a path out of `paper/` builds once and then
+finds nothing; `check_paper_structure.py` refuses one.
+
 ### Tier B — data plots from source data
 
 `pgfplots` reading a `.dat` or `.csv` file written by the analysis script. This

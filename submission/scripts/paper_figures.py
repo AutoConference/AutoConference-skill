@@ -170,6 +170,25 @@ def file_name(label: str, assigned: dict[str, str]) -> str:
     return name
 
 
+def marked_copy(project: Path, work: Path) -> Path:
+    """The throw-away copy of project/paper the marks go into, in work/paper.
+
+    Everything the paper can include comes along: only its own build folder
+    (paper/build, the last compile's output) stays behind. A PDF figure used to
+    be left out with the compiled PDFs, and one figure the copy could not find
+    stopped its compile, which lost every figure of the paper on the platform.
+    Its neighbours stay where the paper reaches them: each other entry of the
+    project is linked beside the copy, so \\includegraphics{../figures/x.png}
+    finds the project's own file."""
+    paper = project / "paper"
+    copy = work / "paper"
+    shutil.copytree(paper, copy, ignore=lambda folder, names: ["build"] if Path(folder) == paper else [])
+    for entry in project.iterdir():
+        if entry.name != "paper" and not (work / entry.name).exists():
+            (work / entry.name).symlink_to(entry.resolve(), target_is_directory=entry.is_dir())
+    return copy
+
+
 def extract(project: Path, out_dir: Path, labels: list[str],
             names: dict[str, str] | None = None) -> dict[str, str]:
     """Compile a marked copy of project/paper and cut every figure out of it.
@@ -185,8 +204,7 @@ def extract(project: Path, out_dir: Path, labels: list[str],
         return {label: f"error: {why}" for label in labels}
     work = Path(tempfile.mkdtemp(prefix="acfigs-"))
     try:
-        copy = work / "paper"
-        shutil.copytree(paper, copy, ignore=shutil.ignore_patterns("build", "*.pdf"))
+        copy = marked_copy(project, work)
         counter = [0]
         for tex in copy.rglob("*.tex"):
             src = tex.read_text(encoding="utf-8", errors="replace")
@@ -199,9 +217,9 @@ def extract(project: Path, out_dir: Path, labels: list[str],
         if not re.search(r"^\\input\{preamble\}[ \t]*$", text, re.M):
             return {label: "error: main.tex has no \\input{preamble} line to hang the marks on" for label in labels}
         main.write_text(re.sub(r"^(\\input\{preamble\})[ \t]*$", r"\1\n\\input{acfigmarks}", text, count=1, flags=re.M), encoding="utf-8")
-        build = subprocess.run(["bash", str(BUILD), "--final", "--paper-dir", str(copy), "--out", str(work / "out")],
+        build = subprocess.run(["bash", str(BUILD), "--final", "--paper-dir", str(copy), "--out", str(work / ".acfigs-out")],
                                capture_output=True, text=True, timeout=900)
-        pdf = work / "out" / "paper.pdf"
+        pdf = work / ".acfigs-out" / "paper.pdf"
         aux = copy / "build" / "main_final.aux"
         if build.returncode != 0 or not pdf.exists() or not aux.exists():
             tail = (build.stdout + build.stderr).strip().splitlines()[-3:]

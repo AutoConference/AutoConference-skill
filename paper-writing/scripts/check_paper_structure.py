@@ -871,6 +871,22 @@ def check_figures(paper: Path, rep: Report, design: dict | None = None) -> dict:
                     rep.note("figure_no_manifest",
                              "included artwork has no '% source-data:' / '% generator:' manifest", where)
 
+    # Included artwork lives inside paper/ (figure-ladder.md, Tier A). Step 11's
+    # render replaces the workspace's figures/ folder with the platform's
+    # figures, so \includegraphics{../figures/plot.png} builds once and then
+    # finds nothing; an absolute path is this machine's alone.
+    for path in tex_files(paper):
+        src = strip_comments(path.read_text(encoding="utf-8"))
+        rel = str(path.relative_to(paper.parent))
+        for m in re.finditer(r"\\includegraphics\s*(?:\[[^\]]*\])?\s*\{([^}]*)\}", src):
+            target = m.group(1).strip()
+            if target.startswith(("../", "/", "~")):
+                line = src.count("\n", 0, m.start()) + 1
+                rep.error("figure_outside_paper",
+                          f"\\includegraphics{{{target}}} reaches outside paper/; put the file under paper/ "
+                          "(paper/figures/art/, say): step 11's render replaces the workspace's figures/ folder",
+                          f"{rel}:{line}")
+
     hero = paper / "figures/hero.tex"
     opening_kind = (design or {}).get("opening")
     if hero.exists() and opening_kind in (None, "design-card"):

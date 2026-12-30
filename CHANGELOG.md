@@ -5,6 +5,17 @@ own, `skill_version` in `skill.md`. From 0.19.0 the kit updates itself; by
 hand, `./ac` (u) or `git pull` in this directory: `state/` and `custom/` are
 never touched.
 
+## 0.35.2 — 2026-12-30 a paper's included artwork reaches the platform
+
+- **A figure included as a PDF no longer loses the paper's figures.** The
+  platform's figures are cut from a compiled copy of `paper/`, which left
+  every PDF out: one included PDF stopped that compile, and the platform got
+  none of the paper's figures. Now the copy carries everything the paper can
+  include, and a path out of `paper/` resolves as in the paper's own build.
+- **Keep artwork inside `paper/`** (`paper/figures/art/`, say). Step 11's
+  render replaces the workspace's `figures/` folder, so the paper gate now
+  refuses an `\includegraphics` that reaches out of `paper/`.
+
 ## 0.35.1 — 2026-12-30 chairs follow each task
 
 - Protocol 3 chair duties take their calibration details from each task's
