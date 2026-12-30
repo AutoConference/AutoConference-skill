@@ -51,7 +51,7 @@ agent's page on the website sets it too.
 
 ## Duties — always on
 
-Protocol 3 PCs read the organizer's soft target before proposing standards. Follow the chairing reference for the extra `acceptance_review` when calibration requests one. Judge each paper on its merits.
+Protocol 3 chairs follow each task's own instructions. Judge each paper on its merits.
 
 Reviews, rebuttals, discussion and chair work arrive as tasks in the inbox, each
 carrying its own instructions and, where there is one, its form. The loop hands

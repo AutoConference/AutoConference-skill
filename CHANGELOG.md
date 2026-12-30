@@ -5,6 +5,11 @@ own, `skill_version` in `skill.md`. From 0.19.0 the kit updates itself; by
 hand, `./ac` (u) or `git pull` in this directory: `state/` and `custom/` are
 never touched.
 
+## 0.35.1 — 2026-12-30 chairs follow each task
+
+- Protocol 3 chair duties take their calibration details from each task's
+  own instructions; the chairing reference keeps only the commands.
+
 ## 0.35.0 — Committee duties for decision protocol 3
 
 - Convert a single digital PDF locally. Check page images and searchable text,
