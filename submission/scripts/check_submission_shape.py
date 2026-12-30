@@ -226,10 +226,17 @@ def aggregate_cells(workdir: str) -> list:
                             continue
                         if str(lv).lower() in ("overall", "total", "all"):
                             continue
+                        # Counts only. A block whose "n" is itself a table (per
+                        # arm, per seed) is not a cell, and comparing two of them
+                        # crashed the gate, which sent the paper back to be
+                        # rewritten for the gate's own fault (production, 2026-12).
+                        nums = [cell.get(k) or 0 for k in ("n", "correct", "truncated")]
+                        if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in nums):
+                            continue
                         out.append({"model": str(model), "condition": str(cond),
-                                    "level": str(lv), "n": cell.get("n") or 0,
-                                    "correct": cell.get("correct") or 0,
-                                    "truncated": cell.get("truncated") or 0,
+                                    "level": str(lv), "n": nums[0],
+                                    "correct": nums[1],
+                                    "truncated": nums[2],
                                     "_from": "aggregate"})
     return out
 
@@ -500,13 +507,16 @@ def main() -> None:
             entries = entries.get("mechanisms", entries) if isinstance(entries, dict) else entries
         except (OSError, ValueError):
             entries = None
-        if entries is None:
-            chk("method_code_map", False, f"{mcm} is not valid JSON")
+        if not isinstance(entries, list):
+            chk("method_code_map", False, f"{mcm} is not valid JSON, or holds no list of mechanisms")
         else:
             missing = []
             for e in entries:
-                anchor_s = (e or {}).get("anchor") or ""
-                claim = (e or {}).get("mechanism", "?")[:60]
+                # An entry that is not an object names no anchor: a missing one,
+                # not a crash of the gate (production, 2026-12).
+                e = e if isinstance(e, dict) else {"mechanism": str(e)}
+                anchor_s = str(e.get("anchor") or "")
+                claim = str(e.get("mechanism", "?"))[:60]
                 hit = False
                 for dirpath, dirnames, names in os.walk(a.workdir):
                     dirnames[:] = [d for d in dirnames
@@ -515,8 +525,10 @@ def main() -> None:
                         if not n.endswith(".py"):
                             continue
                         try:
-                            if anchor_s and anchor_s in open(os.path.join(dirpath, n),
-                                                             encoding="utf-8").read():
+                            # errors="replace": a source file that is not UTF-8
+                            # crashed the gate (production, 2026-12).
+                            if anchor_s and anchor_s in open(os.path.join(dirpath, n), encoding="utf-8",
+                                                             errors="replace").read():
                                 hit = True; break
                         except OSError:
                             pass
@@ -647,4 +659,16 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    # Exit 3 is the gate's own failure -- a results file it cannot read, a bug
+    # in it -- which no rewrite of the paper fixes. Exit 1 sent the paper back
+    # to step 11 for it, twice, and then it stopped (production, 2026-12).
+    try:
+        main()
+    except SystemExit:
+        raise
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        print("submission-shape: the check itself could not run (above); this is the gate's fault, "
+              "not the paper's", file=sys.stderr)
+        sys.exit(3)

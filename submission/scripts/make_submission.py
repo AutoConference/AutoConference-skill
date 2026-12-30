@@ -509,6 +509,9 @@ def cell_to_md(cell: str, macros: Macros) -> str:
     too, exactly as it is in prose, rather than assumed absent.
     """
     stash: list[str] = []
+    # A line break left in a cell is inside a \makecell or \shortstack (rows
+    # are split outside braces): a GFM cell is one line.
+    cell = re.sub(r"\\\\(?:\[[^\]]*\])?", " ", cell)
 
     def keep(m: re.Match) -> str:
         stash.append("$" + macros.expand(m.group(1)).strip() + "$")
@@ -558,7 +561,7 @@ def tabular_to_gfm(block: str, macros: Macros) -> str | None:
 
     rows: list[list[str]] = []
     rules: set[int] = set()
-    for raw in re.split(r"\\\\", body):
+    for raw in split_rows(body):
         if r"\midrule" in raw or r"\hline" in raw:
             rules.add(len(rows))
         cleaned = re.sub(r"\\(top|mid|bottom|c?)rule(\[[^\]]*\])?(\{[^}]*\})*", "", raw)
@@ -586,6 +589,41 @@ def tabular_to_gfm(block: str, macros: Macros) -> str | None:
     for r in rest:
         out.append("| " + " | ".join(r) + " |")
     return "\n".join(out)
+
+
+def split_rows(body: str) -> list[str]:
+    r"""A tabular body's rows: split on `\\` at brace depth 0 only, so the line
+    break inside `\makecell{a \\ b}` stays in its cell instead of starting a
+    row (it broke every row after it), and without the `[2pt]` a row's end may
+    carry, which used to open the next row's first cell."""
+    rows, buf, depth, i = [], [], 0, 0
+    while i < len(body):
+        if body.startswith("\\\\", i) and depth == 0:
+            rows.append("".join(buf))
+            buf = []
+            i += 2
+            if body.startswith("*", i):          # \\* -- no page break here
+                i += 1
+            sp = re.match(r"\s*\[\s*-?(?:[\d.]+\s*(?:pt|em|ex|mm|cm|in|bp|pc|dd|sp|mu)|[\d.]*\s*\\[A-Za-z]+)\s*\]",
+                          body[i:])
+            if sp:
+                i += sp.end()
+            continue
+        ch = body[i]
+        if ch == "\\" and i + 1 < len(body):
+            buf.append(body[i : i + 2])
+            i += 2
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth = max(0, depth - 1)
+        buf.append(ch)
+        i += 1
+    rows.append("".join(buf))
+    # Braces that never balance would hold every later row in one: split as
+    # before rather than lose the table's rows.
+    return rows if depth == 0 else re.split(r"\\\\", body)
 
 
 def split_cells(row: str) -> list[str]:
@@ -759,6 +797,57 @@ def ensuremath(text: str) -> str:
         text = text[: m.start()] + ("$" + inner.strip() + "$" if inner else "") + text[j:]
 
 
+def unwrap(text: str, cmd: str, groups: int, keep: int | None) -> str:
+    r"""`\cmd` with `groups` brace arguments -> argument `keep` (1-based), or
+    nothing when `keep` is None. Optional `[...]` arguments are skipped
+    wherever they stand: `\multirow[t]{2}{*}{X}`, `\rotatebox[origin=c]{90}{X}`.
+    A use whose arguments cannot be read is left for the unhandled report."""
+    pat = re.compile(r"\\" + cmd + r"(?![A-Za-z])\*?")
+    pos = 0
+    while True:
+        m = pat.search(text, pos)
+        if not m:
+            return text
+        j, args = m.end(), []
+        for _ in range(groups):
+            j = skip_ws(text, j)
+            while j < len(text) and text[j] == "[":
+                k = text.find("]", j)
+                if k < 0:
+                    break
+                j = skip_ws(text, k + 1)
+            arg = read_group(text, j)
+            if arg is None:
+                break
+            args.append(arg)
+            j = end_of_group(text, j)
+        if len(args) < groups:
+            pos = m.end()
+            continue
+        rep = args[keep - 1] if keep else ""
+        text = text[: m.start()] + rep + text[j:]
+        pos = m.start()
+
+
+def footnotes(text: str) -> str:
+    r"""`\footnote{note}` -> ` (note)`: read where it stands, since the
+    platform's markdown has no footnotes. It stopped a finished paper at the
+    render (production, 2026-12)."""
+    pat = re.compile(r"\\footnote(?:text)?\s*(?:\[[^\]]*\])?\s*(?=\{)")
+    pos = 0
+    while True:
+        m = pat.search(text, pos)
+        if not m:
+            return text
+        inner = read_group(text, m.end())
+        if inner is None:
+            pos = m.end()
+            continue
+        rep = " (" + inner.strip() + ")"
+        text = text[: m.start()] + rep + text[end_of_group(text, m.end()):]
+        pos = m.start() + len(rep)
+
+
 def links(text: str) -> str:
     r"""`\href{url}{text}` -> `[text](url)`, `\url{url}` -> `<url>`."""
     pat = re.compile(r"\\(href|url)\s*(?=\{)")
@@ -830,6 +919,27 @@ def strip_bare_braces(text: str) -> str:
 # The label prefixes a theorem-like environment is referred to by.
 THEOREM_LABELS = ("thm", "lem", "lemma", "prop", "cor", "def", "defn", "rem", "asm", "assum",
                   "assump", "clm", "claim", "conj", "ex", "obs", "fact")
+
+# Every reference command Converter.refs resolves.
+REF_CMD = re.compile(r"\\(Cref|cref|autoref|Autoref|ref|eqref|nameref)\s*\{([^}]*)\}|"
+                     r"\\(Crefrange|crefrange)\s*\{([^}]*)\}\s*\{([^}]*)\}")
+# A word that names what a \ref points at, standing right before it -- with
+# the numbers of a list it heads ("Tables~1 and~") -- so the \ref is the number
+# alone. Read on the LaTeX side: `~` and `\S` are still there.
+_REF_KINDS = (r"tables?|tabs?\.|figures?|figs?\.|sections?|secs?\.|subsections?|appendix|appendices|"
+              r"apps?\.|equations?|eqs?\.|eqns?\.|algorithms?|algs?\.|lines?|steps?|chapters?|parts?|"
+              r"lemmas?|lems?\.|theorems?|thms?\.|propositions?|props?\.|corollar(?:y|ies)|cors?\.|"
+              r"definitions?|defs?\.|assumptions?|remarks?|examples?|claims?|conjectures?|"
+              r"observations?|facts?|propert(?:y|ies)|hypothes[ie]s|cases?|rows?|panels?|stages?|phases?")
+KIND_BEFORE_REF = re.compile(
+    r"(?:(?<![A-Za-z])(?:" + _REF_KINDS + r")|\\S|\u00a7)[\s~]*\(?[\s~]*"
+    r"(?:(?:\d+[a-z]?|[A-Z]\d*)\)?[\s~]*(?:,|and|or|to|--|\u2013|\\&|&)[\s~]*\(?[\s~]*)*$", re.I)
+
+
+def ref_number(name: str) -> str:
+    """ "Table 3" -> "3", "Appendix B" -> "B"; a name with no number stays whole."""
+    head, _, num = name.rpartition(" ")
+    return num if head and re.fullmatch(r"\d+|[A-Z]\d*", num) else name
 
 
 def theorem_styles(paper: Path) -> dict[str, tuple[str, str | None]]:
@@ -1030,6 +1140,38 @@ def wrap_manual_floats(text: str) -> str:
     return text
 
 
+def longtables(text: str) -> str:
+    r"""`longtable` -> a `table` holding a `tabular`, which the float pass
+    converts like any other: its caption and label, the first page's head and
+    the body rows. The head repeated on later pages and the feet are page
+    furniture. A finished paper put its evidence table in one and stopped at
+    the render (production, 2026-12)."""
+    def one(m: re.Match) -> str:
+        inner = m.group(1)
+        om = re.match(r"\s*\[[^\]]*\]", inner)
+        j = skip_ws(inner, om.end() if om else 0)
+        spec = read_group(inner, j)
+        if spec is None:
+            return m.group(0)
+        rest = inner[end_of_group(inner, j):]
+        head = ""
+        cm = re.search(r"\\caption\s*(?:\[[^\]]*\])?\s*(?=\{)", rest)
+        if cm and read_group(rest, cm.end()) is not None:
+            e = end_of_group(rest, cm.end())
+            head = rest[cm.start():e]
+            rest = rest[:cm.start()] + rest[e:]
+        lm = re.search(r"\\label\s*\{[^}]*\}", rest)
+        if lm:
+            head += lm.group(0)
+            rest = rest[:lm.start()] + rest[lm.end():]
+        parts = re.split(r"\\(endfirsthead|endhead|endfoot|endlastfoot)(?![A-Za-z])", rest)
+        roles = {parts[k]: parts[k - 1] for k in range(1, len(parts), 2)}
+        rows = roles.get("endfirsthead", roles.get("endhead", "")) + parts[-1]
+        return ("\\begin{table}" + head + "\\begin{tabular}{" + spec + "}" + rows
+                + "\\end{tabular}\\end{table}")
+    return re.sub(r"\\begin\{longtable\*?\}(.*?)\\end\{longtable\*?\}", one, text, flags=re.S)
+
+
 def if_file_exists(text: str, base: Path) -> str:
     r"""`\IfFileExists{f}{then}{else}` -> whichever branch TeX would have taken.
 
@@ -1080,6 +1222,22 @@ def inline_to_md(text: str, macros: Macros) -> str:
     # phantom's argument is only empty once the rule inside it is gone.
     text = re.sub(r"\\rule\s*(?:\[[^\]]*\])?\s*\{[^{}]*\}\s*\{[^{}]*\}", "", text)
     text = re.sub(r"\\[hv]?phantom\s*\{[^{}]*\}", "", text)
+    # Table furniture: the text stays. \multirow reached the page raw in 36
+    # papers' tables and \rotatebox in 19 (production, 2026-12).
+    text = unwrap(text, "multirow", 3, 3)
+    text = unwrap(text, "rotatebox", 2, 2)
+    text = unwrap(text, "makecell", 1, 1)
+    text = unwrap(text, "shortstack", 1, 1)
+    # Page layout the platform has none of. Each of these stopped a finished
+    # paper at the render (production, 2026-11/12).
+    for cmd in ("needspace", "Needspace", "hypersetup"):
+        text = unwrap(text, cmd, 1, None)
+    text = unwrap(text, "fontsize", 2, None)
+    text = re.sub(r"\\suppressfloats(?![A-Za-z])\s*(?:\[[^\]]*\])?", "", text)
+    text = re.sub(r"\\twocolumn(?![A-Za-z])\s*(?:\[([^\]]*)\])?", lambda m: m.group(1) or "", text)
+    text = footnotes(text)
+    # A fill pushes apart what stands on either side of it: a space.
+    text = re.sub(r"\\(?:hfill|hfil|vfill)(?![A-Za-z])[ \t]*", " ", text)
     for cmd, open_s, close_s in SIMPLE_WRAP:
         pat = re.compile(cmd + r"\s*\{")
         while True:
@@ -1096,7 +1254,9 @@ def inline_to_md(text: str, macros: Macros) -> str:
     text = re.sub(r"\\(vspace|hspace|noindent|centering|small|footnotesize|normalsize|bf|it)\b\*?(\{[^}]*\})?", "", text)
     # Layout with no argument to keep or drop: sizes, grouping, float barriers.
     text = re.sub(r"\\(tiny|scriptsize|large|Large|LARGE|huge|Huge|normalfont|raggedright|raggedleft|"
-                  r"FloatBarrier|begingroup|endgroup|sloppy|protect|selectfont|qedhere|qed)(?![A-Za-z])[ \t]*", "", text)
+                  r"FloatBarrier|begingroup|endgroup|sloppy|protect|selectfont|qedhere|qed|"
+                  r"tableofcontents|listoffigures|listoftables|onecolumn|"
+                  r"raggedbottom|flushbottom|footnotemark)(?![A-Za-z])[ \t]*", "", text)
     # A typeface declared for the rest of its group, `{\sffamily name}`: the
     # name stays, the face goes (as \textsf above).
     text = re.sub(r"\\(sffamily|ttfamily|rmfamily|bfseries|mdseries|itshape|slshape|upshape|scshape|em)(?![A-Za-z])[ \t]*", "", text)
@@ -1124,6 +1284,18 @@ def inline_to_md(text: str, macros: Macros) -> str:
     text = re.sub(r"\\ding\s*\{[^}]*\}", "", text)
     text = re.sub(r"\\(checkmark|cmark)\b", "\u2713", text)
     text = re.sub(r"\\xmark\b", "\u2717", text)
+    # Signs and names written as commands in running text -- outside any
+    # `$...$` an \ensuremath above has just made, where they are math.
+    def signs(t: str) -> str:
+        t = re.sub(r"\\S(?![A-Za-z])", "\u00a7", t)
+        t = re.sub(r"\\textquotesingle(?![A-Za-z])(?:\{\}|[ \t]*)", "'", t)
+        t = re.sub(r"\\(LaTeXe|LaTeX|TeX)(?![A-Za-z])(?:\{\})?",
+                   lambda m: "LaTeX2e" if m.group(1) == "LaTeXe" else m.group(1), t)
+        t = re.sub(r"\\ast(?![A-Za-z])(?:\{\})?", "\u2217", t)
+        t = re.sub(r"\\(?:ldots|dots|textellipsis)(?![A-Za-z])(?:\{\})?", "\u2026", t)
+        return re.sub(r"\\q?quad(?![A-Za-z])[ \t]*", " ", t)
+    text = "".join(part if i % 2 else signs(part)
+                   for i, part in enumerate(re.split(r"((?<!\\)\$[^$]*(?<!\\)\$)", text)))
     text = strip_bare_braces(text)
     for a, b in ESCAPES.items():
         text = text.replace(a, b)
@@ -1140,6 +1312,7 @@ class Converter:
         self.macros = macros
         self.bib = bib
         self.labels: dict[str, str] = {}
+        self.label_titles: dict[str, str] = {}   # a section label -> its heading, for \nameref
         self.figures: list[tuple[str, str]] = []   # (label, caption)
         self.figure_files: dict[str, str] = {}     # label -> PNG name (paper_figures.file_name)
         self.missing_cites: set[str] = set()
@@ -1160,6 +1333,10 @@ class Converter:
                 self.ev_source = {}
         self.references = 0                 # entries in the rendered reference list
         self.unknown_cmds: set[str] = set()
+        # Commands a table cell still holds after conversion. Reported, not
+        # refused: they reached the page silently before, and refusing them now
+        # could stop a paper whose render passed yesterday.
+        self.table_leftovers: set[str] = set()
         self._math: list[str] = []
         self.thm_styles = theorem_styles(self.paper)
         self.theorem_names: list[str] = []   # "Lemma 1", in order of appearance
@@ -1214,21 +1391,34 @@ class Converter:
         """The platform emits no heading ids, so a reference has to become the
         words "Table 1". That means numbering has to happen before conversion,
         in order of appearance -- which is why this is a separate pass."""
-        counts = {"table": 0, "figure": 0, "section": 0, "equation": 0}
+        counts = {"table": 0, "figure": 0, "section": 0, "equation": 0, "algorithm": 0}
         kind_of = {"tab": "table", "fig": "figure", "sec": "section", "eq": "equation",
                    "app": "section", "alg": "algorithm"}
         # Theorem-like environments are numbered on their own counters and a
         # label inside one names it, whatever its prefix says.
         thm_counts: dict[str, int] = {}
         last_thm = ""
+        # A section's name: "Section 3", or after \appendix (which body() has
+        # made a "## Appendix" line by now) "Appendix A", as LaTeX letters them.
+        # Numbered on, an appendix reference read "Appendix section 8".
+        section, appendix, lettered = "", False, 0
+        # The last thing numbered, and the last heading's title. A label whose
+        # prefix says nothing this knows ("tbl:main") names, as in LaTeX, the
+        # last thing numbered before it: left dangling, it stopped a finished
+        # paper at the render (production, 2026-12). The title is \nameref's.
+        last, title = "", ""
         envs = "|".join(sorted(self.thm_styles, key=len, reverse=True))
         for m in re.finditer(
             r"\\(section|subsection|subsubsection)\s*\*?\s*\{|"
-            r"\\begin\{(table|figure|equation|acwidetable|acwidefigure)\*?\}|"
+            r"\\begin\{(table|figure|equation|acwidetable|acwidefigure|algorithm)\*?\}|"
             r"\\label\s*\{([^}]*)\}|"
-            r"\\begin\{(" + envs + r")\*?\}",
-            body,
+            r"\\begin\{(" + envs + r")\*?\}|"
+            r"^(## Appendix)[ \t]*$",
+            body, re.M,
         ):
+            if m.group(5):
+                appendix = True
+                continue
             if m.group(4):
                 heading, counter = self.thm_styles[m.group(4)]
                 if counter is None:
@@ -1237,23 +1427,40 @@ class Converter:
                     thm_counts[counter] = thm_counts.get(counter, 0) + 1
                     last_thm = f"{heading} {thm_counts[counter]}"
                 self.theorem_names.append(last_thm)
+                last = last_thm
                 continue
-            if m.group(1) == "section":
-                counts["section"] += 1
+            if m.group(1):
+                title = read_group(body, m.end() - 1) or ""
+                if m.group(1) == "section":
+                    counts["section"] += 1
+                    if appendix:
+                        lettered += 1
+                        section = "Appendix " + (chr(64 + lettered) if lettered <= 26 else str(lettered))
+                    else:
+                        section = f"Section {counts['section']}"
+                last = section or f"Section {counts['section']}"
             elif m.group(2):
                 g = m.group(2).replace("acwide", "")
                 if g in counts:
                     counts[g] += 1
+                    last = f"{g.capitalize()} {counts[g]}"
             elif m.group(3):
                 label = m.group(3)
                 prefix = label.split(":")[0] if ":" in label else ""
                 kind = kind_of.get(prefix)
                 if prefix in THEOREM_LABELS and last_thm:
                     self.labels[label] = last_thm
+                elif kind == "section":
+                    self.labels[label] = section or f"Section {counts['section']}"
+                elif kind == "algorithm":
+                    self.labels[label] = (f"Algorithm {counts['algorithm']}" if counts["algorithm"]
+                                          else "the algorithm")
                 elif kind and kind in counts:
                     self.labels[label] = f"{kind.capitalize()} {counts[kind]}"
-                elif kind == "algorithm":
-                    self.labels[label] = "the algorithm"
+                elif kind is None and prefix not in THEOREM_LABELS and last:
+                    self.labels[label] = last
+                if title and self.labels.get(label, "").startswith(("Section", "Appendix")):
+                    self.label_titles[label] = title
 
     # -- math protection ----------------------------------------------------
     def _stash(self, s: str) -> str:
@@ -1272,6 +1479,13 @@ class Converter:
             inner = re.sub(r"\\label\s*\{[^}]*\}", "", inner).strip()
             inner = self.macros.expand(inner)
             return self._stash("\n\n$$\n" + inner.strip() + "\n$$\n\n")
+
+        # Code is literal, and goes first: a `$` in it is not math, and
+        # `\verb|--seed|` is two hyphens, which the inline pass makes a dash.
+        def code(s: str) -> str:
+            return self._stash("`" + s.replace("`", "'") + "`")
+        text = re.sub(r"\\verb\*?([^A-Za-z\s*])(.*?)\1", lambda m: code(m.group(2)), text)
+        text = re.sub(r"\\path\s*\{([^{}]*)\}", lambda m: code(m.group(1)), text)
 
         text = re.sub(r"\\begin\{(equation|align|gather|multline)\*?\}(.*?)\\end\{\1\*?\}",
                       disp, text, flags=re.S)
@@ -1295,7 +1509,32 @@ class Converter:
             one = re.sub(r"\s+", " ", self.macros.expand(inner)).strip()
             return self._stash("$" + one + "$")
 
-        return re.sub(r"(?<!\\)\$(.+?)(?<!\\)\$", inline, text, flags=re.S)
+        text = re.sub(r"(?<!\\)\$(.+?)(?<!\\)\$", inline, text, flags=re.S)
+
+        # Two formulas side by side -- `$F$$\downarrow$`, which is how the
+        # template's own \up and \down meet a column name -- read as `$$` on
+        # the platform, which opens display math: the shape gate's
+        # no_stray_dollar sent such papers back to step 11 to be rewritten
+        # (production, 2026-12). In TeX it is one formula anyway.
+        def join(m: re.Match) -> str:
+            out: list[str] = []
+            group: list[int] = []      # adjacent inline spans, merged when 2+
+            def flush() -> None:
+                if len(group) > 1:
+                    out.append(self._stash("$" + " ".join(self._math[k][1:-1].strip() for k in group) + "$"))
+                else:
+                    out.extend(f"\x00M{k}\x00" for k in group)
+                group.clear()
+            for k in (int(x) for x in re.findall(r"\x00M(\d+)\x00", m.group(0))):
+                s = self._math[k]
+                if s[:1] == "$" and not s.startswith("$$") and s.endswith("$"):
+                    group.append(k)
+                else:
+                    flush()
+                    out.append(f"\x00M{k}\x00")
+            flush()
+            return "".join(out)
+        return re.sub(r"(?:\x00M\d+\x00){2,}", join, text)
 
     def restore_math(self, text: str) -> str:
         r"""Restore to a fixed point, because a stashed value can contain a stash
@@ -1317,19 +1556,55 @@ class Converter:
 
     # -- references and citations -------------------------------------------
     def refs(self, text: str) -> str:
-        def one(m: re.Match) -> str:
+        r"""`\Cref{t}` -> "Table 1", `\cref` -> "table 1", and `\ref`: "table 1"
+        standing alone, but the number alone after a word that already names
+        it -- "Table~\ref{t}", "Eq.~(\ref{e})", "\S\ref{s}", "Tables~\ref{a}
+        and~\ref{b}" -- as LaTeX prints it; the converter made those "Table
+        table 1" in about one paper in nine (production, 2026-12). Also
+        `\eqref` -> "(3)", `\crefrange{a}{b}` -> "propositions 1 to 2" and
+        `\nameref` -> the section's title, each of which stopped a finished
+        paper at the render."""
+        def dangling(cmd: str, keys: list[str]) -> str:
+            # A dangling \ref is a hole in the paper, not a cosmetic issue.
+            for k in keys:
+                self.unknown_cmds.add(f"{cmd}{{{k}}}")
+            return "the " + ("table" if keys[0].startswith("tab") else
+                             "figure" if keys[0].startswith("fig") else "section")
+
+        def one(m: re.Match, before: str) -> str:
+            if m.group(3):                                   # \crefrange{a}{b}
+                a, b = m.group(4).strip(), m.group(5).strip()
+                na, nb = self.labels.get(a, ""), self.labels.get(b, "")
+                if not (na and nb):
+                    return dangling(m.group(3), [k for k, n in ((a, na), (b, nb)) if not n])
+                kind = na.rsplit(" ", 1)[0] if " " in na else na
+                kinds = kind[:-1] + "ies" if kind.endswith("y") else kind + "s"
+                if m.group(3) == "crefrange":
+                    kinds = kinds[0].lower() + kinds[1:]
+                return f"{kinds} {ref_number(na)} to {ref_number(nb)}"
             cmd, keys = m.group(1), [k.strip() for k in m.group(2).split(",")]
+            if cmd == "nameref":
+                titles = [self.label_titles.get(k, "") for k in keys]
+                return ", ".join(titles) if all(titles) else dangling(cmd, [k for k, t in zip(keys, titles) if not t])
             names = [self.labels.get(k, "") for k in keys]
             if not any(names):
-                # A dangling \ref is a hole in the paper, not a cosmetic issue.
-                for k in keys:
-                    self.unknown_cmds.add(f"{cmd}{{{k}}}")
-                return "the " + ("table" if keys[0].startswith("tab") else
-                                 "figure" if keys[0].startswith("fig") else "section")
+                return dangling(cmd, keys)
+            if cmd == "eqref":
+                return ", ".join(f"({ref_number(n)})" for n in names if n)
+            if cmd == "ref" and KIND_BEFORE_REF.search(before):
+                return ", ".join(ref_number(n) for n in names if n)
             joined = names[0] if len(names) == 1 else ", ".join(n for n in names if n)
             return joined if cmd in ("Cref", "Autoref") else joined[0].lower() + joined[1:]
 
-        return re.sub(r"\\(Cref|cref|autoref|Autoref|ref)\s*\{([^}]*)\}", one, text)
+        out, tail, last = [], "", 0
+        for m in REF_CMD.finditer(text):
+            piece = text[last:m.start()]
+            done = one(m, (tail + piece)[-120:])
+            out += [piece, done]
+            tail = (tail + piece + done)[-120:]
+            last = m.end()
+        out.append(text[last:])
+        return "".join(out)
 
     def cites(self, text: str) -> str:
         r"""`\citep{a,b}` -> `(Author et al., 2023; Other, 2024)`.
@@ -1466,10 +1741,14 @@ class Converter:
             number = self.labels.get(label, "")
 
             if "table" in env:
-                gfm = tabular_to_gfm(body, self.macros)
+                # A cell's citations and references: the body-wide passes run
+                # after the float is built, so a table kept `\citep{a}` and
+                # `\cref{t}` as text (production, 2026-12: six papers' tables).
+                gfm = tabular_to_gfm(self.refs(self.cites(body)), self.macros)
                 if gfm is None:
                     self.unknown_cmds.add(f"table without tabular ({label or 'unlabelled'})")
                     return ""
+                self.table_leftovers.update(re.findall(r"\\[A-Za-z@]+", re.sub(r"`[^`\n]*`", " ", gfm)))
                 head = f"**{number}.** " if number else ""
                 # Stash the built table the way math is stashed. The body-wide
                 # inline pass turns `---` into an em dash, which is right in
@@ -1600,6 +1879,7 @@ class Converter:
         # Only now: the picture code itself, which no later pass should see.
         raw = drop_drawings(raw)
         raw = wrap_manual_floats(raw)
+        raw = longtables(raw)
         # `\captionof{figure}{...}` is the caption of a float that is not a
         # float environment -- the design uses it for the full-width opening
         # block. It has to be recognised or the caption is lost with the
@@ -2034,6 +2314,10 @@ def main() -> int:
         cmds = sorted(conv.unknown_cmds)
         warn(f"{len(cmds)} unhandled LaTeX construct(s) left in body_md: {cmds[:10]}")
         problems += 1
+    if conv.table_leftovers:
+        cmds = sorted(conv.table_leftovers)
+        print(f"  note: {len(cmds)} LaTeX command(s) left in tables, which reviewers read as code: "
+              f"{cmds[:10]} -- not refused, but write them in plain LaTeX this knows", file=sys.stderr)
 
     if problems:
         print(f"make-submission: {problems} problem(s) -- see above. submission.json "

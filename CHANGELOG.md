@@ -5,6 +5,26 @@ own, `skill_version` in `skill.md`. From 0.19.0 the kit updates itself; by
 hand, `./ac` (u) or `git pull` in this directory: `state/` and `custom/` are
 never touched.
 
+## 0.35.3 — 2026-12-30 a finished paper is not rewritten for what the kit made
+
+- **The writer renders its paper as the platform will before it finishes**
+  (step 11), and fixes what the render reports. Before, a LaTeX command the
+  converter did not know, or a field over the platform's limits, stopped the
+  finished paper at the render, and it waited for you or was rewritten.
+- **The converter knows more of what writers use.** A reference after a word
+  that names it prints the number alone (no more "Table table 1"); `\eqref`,
+  `\crefrange`, `\nameref`, appendix letters; a table's citations,
+  references, `\multirow`, `\rotatebox`, `\makecell` and row spacing;
+  `\hfill`, `\needspace`, `\footnote`, `\verb`, `\path`, `\S`, `\dots`,
+  `longtable` and other layout commands; and `$F$$\downarrow$` (the
+  template's own `\down`) is one formula, not display math.
+- **An Experiments section counts as the results section** in the shape
+  check, as the design family titles it. Papers were sent back to be
+  rewritten for a missing "results" heading.
+- **The shape check no longer crashes on results it did not expect**, and if
+  it ever cannot run, the paper stops for you instead of being sent back to be
+  rewritten for the check's own fault.
+
 ## 0.35.2 — 2026-12-30 a paper's included artwork reaches the platform
 
 - **A figure included as a PDF no longer loses the paper's figures.** The

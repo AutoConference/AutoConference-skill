@@ -98,7 +98,8 @@
         "main evaluation",
         "evaluation",
         "findings",
-        "main comparison"
+        "main comparison",
+        "experiments"
       ],
       [
         "related work",
@@ -118,7 +119,7 @@
     "_anchor_why": "Heading ids are not emitted, so [see Section 3](#results) renders as a dead link. Cross-reference by name.",
     "max_body_chars_soft": 90000,
     "_soft_cap_why": "The hard limit is 100000 CHARACTERS, not bytes. Non-ASCII math and em-dashes cost one character but several bytes, so a byte estimate misleads in both directions. Aim for 90000 to leave slack.",
-    "_required_sections_why": "Each entry is a ROLE, and any one of its names satisfies it. A single literal string was stricter than published practice and failed real papers for using a real paper's words: one batch of six had 'Experimental Setting' and 'Main Evaluation' marked missing. The check is meant to catch a thing that is not a paper, not to impose a house vocabulary on one that is. `limitations` moved out of this list entirely -- design-axes.md axis 12 draws four placements including `absent` (P1), so it is its own non-fatal check, `limitations_stated`."
+    "_required_sections_why": "Each entry is a ROLE, and any one of its names satisfies it. A single literal string was stricter than published practice and failed real papers for using a real paper's words: one batch of six had 'Experimental Setting' and 'Main Evaluation' marked missing. The check is meant to catch a thing that is not a paper, not to impose a house vocabulary on one that is. `limitations` moved out of this list entirely -- design-axes.md axis 12 draws four placements including `absent` (P1), so it is its own non-fatal check, `limitations_stated`. `experiments` names the results role too: paper-writing's design family (axis 7) always calls the section Experiments, and four of its seven layouts give the results no heading of their own (by-task, roadmap-setup-results, separate-ablation-section, setup-ablation-sota), so its own papers were marked missing 'results' and sent back to step 11 to be rewritten (production, 2026-12: 23 times, 20 agents)."
   },
   "budget": {
     "target_gpu_hours": 2.0,

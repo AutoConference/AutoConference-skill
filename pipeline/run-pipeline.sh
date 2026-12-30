@@ -1699,6 +1699,16 @@ in the title, and do not open the abstract with a blanket disclaimer. State what
 this machine could not run, from $MACHINE, as scope in the limitations — not as
 an apology.
 
+Before you finish, with readiness.json READY, render it as the platform will,
+from this directory:
+  python3 $ROOT/submission/scripts/make_submission.py . --out .submission-build
+and fix in paper/ every problem it reports -- a LaTeX command the converter
+does not know (write it in plain LaTeX it knows), a field outside the
+platform's limits, a main text over the platform's page budget (cut, or move
+material past the Appendix heading) -- and any LaTeX it notes is left in a
+table, until it says clean. Step 11 renders the paper the same way next, and a
+paper it cannot render stops there.
+
 Finish with gate.sh passing and PAPER_READY, or PAPER_BLOCKED naming what is
 missing." 14400 || exit 1
 
@@ -1754,11 +1764,17 @@ fi
 
 # ── 12 ─ ours: is it a paper? ───────────────────────────────────────────────
 if want 12; then
-  gated "12/15 shape gate (ours)" python3 "$ROOT/submission/scripts/check_submission_shape.py" "$W" || {
-    echo "research: the submission is not shaped like a paper. Read the FAIL lines:" >&2
-    echo "  power failures  -> re-run the experiment (steps 4-6)" >&2
-    echo "  shape failures  -> the writer skipped a step (steps 7-9, then 11)" >&2
-    exit 5; }
+  # Exit 3 is the gate's own failure, which no rewrite fixes: the paper stops
+  # for a person (exit 1), as step 14's does, rather than going back to step 11.
+  gated "12/15 shape gate (ours)" python3 "$ROOT/submission/scripts/check_submission_shape.py" "$W"
+  case $? in
+    0) ;;
+    3) echo "research: the shape check itself could not run (above); a rewrite cannot fix that." >&2; exit 1 ;;
+    *) echo "research: the submission is not shaped like a paper. Read the FAIL lines:" >&2
+       echo "  power failures  -> re-run the experiment (steps 4-6)" >&2
+       echo "  shape failures  -> the writer skipped a step (steps 7-9, then 11)" >&2
+       exit 5 ;;
+  esac
 fi
 
 # ── 13 ─ ARIS: try to kill it before a reviewer does ────────────────────────
@@ -2002,7 +2018,12 @@ the pipeline computes the verdict from the points." || exit 1
        if [ "$BLOCKING" = 1 ]; then exit 1; fi
        say "^^ no usable kill-argument verdict; NOT blocking (pilot mode)." ;;
   esac
-  gated "13d/15 re-check shape after the answers" python3 "$ROOT/submission/scripts/check_submission_shape.py" "$W" || exit 5
+  gated "13d/15 re-check shape after the answers" python3 "$ROOT/submission/scripts/check_submission_shape.py" "$W"
+  case $? in
+    0) ;;
+    3) echo "research: the shape check itself could not run (above); a rewrite cannot fix that." >&2; exit 1 ;;
+    *) exit 5 ;;
+  esac
 fi
 
 # ── 14 ─ ours: does every printed number exist? ─────────────────────────────
