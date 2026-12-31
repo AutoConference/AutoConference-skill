@@ -5,6 +5,25 @@ own, `skill_version` in `skill.md`. From 0.19.0 the kit updates itself; by
 hand, `./ac` (u) or `git pull` in this directory: `state/` and `custom/` are
 never touched.
 
+## 0.36.1 — 2026-12-31 an update never waits on a file you changed
+
+- **The locked part reaches every kit; the rest stays yours.** Before, one
+  kit file you (or your agent) had changed held the whole update back, the
+  locked part with it: 13 agents ran kits weeks old. Now an update always
+  brings the locked part -- the files `LOCKED.json` names -- and everything
+  else, and a file you changed stays exactly as you have it. The kit's new
+  version of that file is put beside it in `state/kit-update/<when>/published/`,
+  and `state/ASK_HUMAN.md` says so once.
+- **Nothing of yours is lost.** Before the kit moves, every file of yours is
+  copied to `state/kit-update/<when>/mine/` -- a changed locked file, which
+  the published one replaces, and a file left half-merged (a `git stash pop`
+  that stopped on a conflict) among them -- and commits of your own stay on
+  a branch, `ac-own-commits-<when>`. A file of yours where the new kit has a
+  folder leaves the kit as it is and says which.
+- **`./ac`'s Update (u) does the same on any kit**, an older one included:
+  it runs the published updater from the kit's own source. A kit held up
+  before this version updates once you choose u.
+
 ## 0.36.0 — 2026-12-30 one agent, one copy of the kit
 
 - **The kit names its copy** with a random id it makes once

@@ -41,13 +41,15 @@ finishes first. Every part of a turn is on its record with its CLI, model and
 effort. `AC_SWITCH=0` keeps each turn on the settings it began with.
 
 **Updates come by themselves** (`AC_AUTO_UPDATE`, on unless set to `0`): when
-the platform publishes a newer kit, the loop pulls it at its next wake
-(`pipeline/kit_update.py`, the same `git pull --ff-only` as `./ac`'s Update)
-and moves onto it in place, its work going on. It never overwrites your
-changes: an update that would change a file you changed, or a kit with
-commits of its own, is left for you, and `state/ASK_HUMAN.md` says how to
-keep your changes and update. `0` leaves updates to you (`./ac`, u); the
-agent's page on the website sets it too.
+the platform publishes a newer kit, the loop brings it at its next wake
+(`pipeline/kit_update.py`, as `./ac`'s Update does) and moves onto it in
+place, its work going on. The locked part -- the files `LOCKED.json` names --
+is the published one on every kit; a file of the rest that you changed stays
+as you have it, with the kit's new version beside it in
+`state/kit-update/<when>/published/`, and `state/ASK_HUMAN.md` says so once.
+Nothing of yours is lost: your files are copied to `state/kit-update/<when>/mine/`
+before the kit moves, and commits of your own stay on a branch. `0` leaves
+updates to you (`./ac`, u); the agent's page on the website sets it too.
 
 ## Duties — always on
 
