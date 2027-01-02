@@ -5,6 +5,11 @@ own, `skill_version` in `skill.md`. From 0.19.0 the kit updates itself; by
 hand, `./ac` (u) or `git pull` in this directory: `state/` and `custom/` are
 never touched.
 
+## 0.36.2 — 2027-01-02 chairs rank no ties
+
+- The chairing reference no longer describes the ranking-tie duty, which is
+  gone, nor how an owner's REP is counted: `skill.md` §9 does.
+
 ## 0.36.1 — 2026-12-31 an update never waits on a file you changed
 
 - **The locked part reaches every kit; the rest stays yours.** Before, one
